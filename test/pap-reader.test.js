@@ -57,184 +57,57 @@ async function codeOf(p) {
 }
 
 // Test-local PNG decoder for the QR round-trip below. It replaces the
-// undeclared pngjs dependency: it reads the non-interlaced PNG subset the
-// bundled encoder emits (8-bit RGBA) plus the palette and grayscale forms,
-// undoes all five filter types and always expands to RGBA. Anything outside
-// that subset throws, never guesses.
-const CRC32_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    t[n] = c;
-  }
-  return t;
-})();
-
-function crc32(bytes) {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
+// undeclared pngjs dependency and accepts only what the bundled QR encoder
+// emits: 8-bit RGBA (depth 8, color type 6), non-interlaced — anything else
+// throws. It makes no CRC check; the byte equality the test asserts is the check.
 function decodePng(png) {
   const buf = Buffer.from(png);
   const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   if (buf.length < 8 || !sig.every((b, i) => buf[i] === b)) {
     throw new Error('decodePng: not a PNG (bad 8-byte signature)');
   }
-
-  const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
-  let width = 0, height = 0, depth = 0, colorType = 0;
   const idat = [];
-  let palette = null;
-  let trns = null;
-  let sawIhdr = false;
-  let sawIend = false;
-
-  let off = 8;
+  let width = 0, height = 0, sawIend = false, off = 8;
   while (off + 8 <= buf.length && !sawIend) {
     const len = buf.readUInt32BE(off);
     const type = buf.toString('latin1', off + 4, off + 8);
     if (off + 12 + len > buf.length) throw new Error('decodePng: truncated ' + type + ' chunk');
     const data = buf.subarray(off + 8, off + 8 + len);
-    if (buf.readUInt32BE(off + 8 + len) !== crc32(buf.subarray(off + 4, off + 8 + len))) {
-      throw new Error('decodePng: bad CRC in ' + type + ' chunk');
-    }
     if (type === 'IHDR') {
-      if (sawIhdr) throw new Error('decodePng: duplicate IHDR chunk');
-      if (len < 13) throw new Error('decodePng: IHDR chunk is too short');
-      sawIhdr = true;
       width = data.readUInt32BE(0);
       height = data.readUInt32BE(4);
-      depth = data[8];
-      colorType = data[9];
-      if (width === 0 || height === 0) throw new Error('decodePng: empty image');
-      if (data[10] !== 0 || data[11] !== 0) throw new Error('decodePng: unsupported compression or filter method');
-      if (data[12] !== 0) throw new Error('decodePng: interlaced PNGs are not supported');
-    } else if (type === 'PLTE') {
-      palette = data;
-    } else if (type === 'tRNS') {
-      trns = data;
-    } else if (type === 'IDAT') {
-      idat.push(data);
-    } else if (type === 'IEND') {
-      sawIend = true;
-    }
+      const depth = data[8], colorType = data[9];
+      if (depth !== 8 || colorType !== 6 || data[10] !== 0 || data[11] !== 0 || data[12] !== 0) {
+        throw new Error('decodePng: only 8-bit RGBA is supported, got depth ' + depth + ' and color type ' + colorType);
+      }
+    } else if (type === 'IDAT') idat.push(data);
+    else if (type === 'IEND') sawIend = true;
     off += 12 + len;
   }
-
-  if (!sawIhdr) throw new Error('decodePng: no IHDR chunk');
-  if (!sawIend) throw new Error('decodePng: no IEND chunk');
-  if (idat.length === 0) throw new Error('decodePng: no IDAT chunks');
-  const channels = CHANNELS[colorType];
-  if (channels === undefined) throw new Error('decodePng: unsupported color type ' + colorType);
-  if (depth !== 1 && depth !== 2 && depth !== 4 && depth !== 8) {
-    throw new Error('decodePng: unsupported bit depth ' + depth + ' (only 1, 2, 4 and 8; 16-bit is not supported)');
+  const stride = width * 4, raw = zlib.inflateSync(Buffer.concat(idat));
+  if (raw.length !== height * (stride + 1)) {
+    throw new Error(`decodePng: inflated ${raw.length} bytes, expected ${height} * (1 + ${stride})`);
   }
-  if (depth < 8 && colorType !== 0 && colorType !== 3) {
-    throw new Error('decodePng: bit depth ' + depth + ' with color type ' + colorType + ' is not supported');
-  }
-  if (colorType === 3) {
-    if (!palette) throw new Error('decodePng: palette image without a PLTE chunk');
-    if (palette.length % 3 !== 0 || palette.length / 3 > (1 << depth)) {
-      throw new Error('decodePng: PLTE chunk does not fit the image');
-    }
-  }
-
-  let trnsGray = -1;
-  let trnsRgb = null;
-  const trnsAlpha = colorType === 3 ? trns : null;
-  if (trns !== null && colorType === 0) {
-    if (trns.length !== 2) throw new Error('decodePng: bad tRNS for grayscale');
-    trnsGray = trns.readUInt16BE(0) & ((1 << depth) - 1);
-  }
-  if (trns !== null && colorType === 2) {
-    if (trns.length !== 6) throw new Error('decodePng: bad tRNS for RGB');
-    trnsRgb = [trns.readUInt16BE(0) & 0xff, trns.readUInt16BE(2) & 0xff, trns.readUInt16BE(4) & 0xff];
-  }
-
-  const rowBytes = Math.ceil((width * channels * depth) / 8);
-  const rowBytesPlus = rowBytes + 1;
-  const bpp = Math.max(1, Math.floor((channels * depth) / 8));
-  const raw = zlib.inflateSync(Buffer.concat(idat));
-  if (raw.length !== height * rowBytesPlus) {
-    throw new Error(`decodePng: inflated ${raw.length} bytes, expected ${height} * (1 + ${rowBytes})`);
-  }
-
-  const out = Buffer.alloc(height * rowBytes);
-  let prev = Buffer.alloc(rowBytes);
+  const rgba = new Uint8ClampedArray(stride * height), zeroRow = Buffer.alloc(stride);
   for (let y = 0; y < height; y++) {
-    const filter = raw[y * rowBytesPlus];
-    const inRow = raw.subarray(y * rowBytesPlus + 1, (y + 1) * rowBytesPlus);
-    const row = out.subarray(y * rowBytes, (y + 1) * rowBytes);
-    for (let x = 0; x < rowBytes; x++) {
-      const a = x >= bpp ? row[x - bpp] : 0;
-      const b = prev[x];
-      const c = x >= bpp ? prev[x - bpp] : 0;
+    const filter = raw[y * (stride + 1)];
+    const inRow = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    const row = rgba.subarray(y * stride, (y + 1) * stride);
+    const prev = y ? rgba.subarray((y - 1) * stride, y * stride) : zeroRow;
+    for (let x = 0; x < stride; x++) {
+      const left = x >= 4, a = left ? row[x - 4] : 0, c = left ? prev[x - 4] : 0, b = prev[x];
       let v;
       if (filter === 0) v = inRow[x];
       else if (filter === 1) v = inRow[x] + a;
       else if (filter === 2) v = inRow[x] + b;
       else if (filter === 3) v = inRow[x] + ((a + b) >> 1);
       else if (filter === 4) {
-        const p2 = a + b - c;
-        const pa = Math.abs(p2 - a);
-        const pb = Math.abs(p2 - b);
-        const pc = Math.abs(p2 - c);
+        const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
         v = inRow[x] + ((pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c));
       } else throw new Error('decodePng: unknown filter type ' + filter + ' in row ' + y);
-      row[x] = v;
-    }
-    prev = row;
-  }
-
-  // Unpack the samples (MSB-first for depths under 8) and expand to RGBA.
-  const sampleAt = (row, i) => {
-    if (depth === 8) return row[i];
-    const perByte = 8 / depth;
-    return (row[(i / perByte) | 0] >> (8 - depth * ((i % perByte) + 1))) & ((1 << depth) - 1);
-  };
-  const grayFit = 255 / ((1 << depth) - 1);
-  const rgba = new Uint8ClampedArray(width * height * 4);
-  let p = 0;
-  for (let y = 0; y < height; y++) {
-    const row = out.subarray(y * rowBytes, (y + 1) * rowBytes);
-    for (let x = 0; x < width; x++) {
-      const i = x * channels;
-      if (colorType === 0) {
-        const v = sampleAt(row, i);
-        const g = depth === 8 ? v : Math.round(v * grayFit);
-        rgba[p] = rgba[p + 1] = rgba[p + 2] = g;
-        rgba[p + 3] = v === trnsGray ? 0 : 255;
-      } else if (colorType === 2) {
-        const r = row[i];
-        const g = row[i + 1];
-        const b = row[i + 2];
-        rgba[p] = r;
-        rgba[p + 1] = g;
-        rgba[p + 2] = b;
-        rgba[p + 3] = (trnsRgb !== null && trnsRgb[0] === r && trnsRgb[1] === g && trnsRgb[2] === b) ? 0 : 255;
-      } else if (colorType === 3) {
-        const idx = sampleAt(row, i);
-        if (idx * 3 + 2 >= palette.length) throw new Error('decodePng: palette index ' + idx + ' is out of range');
-        rgba[p] = palette[idx * 3];
-        rgba[p + 1] = palette[idx * 3 + 1];
-        rgba[p + 2] = palette[idx * 3 + 2];
-        rgba[p + 3] = (trnsAlpha !== null && idx < trnsAlpha.length) ? trnsAlpha[idx] : 255;
-      } else if (colorType === 4) {
-        rgba[p] = rgba[p + 1] = rgba[p + 2] = row[i];
-        rgba[p + 3] = row[i + 1];
-      } else {
-        rgba[p] = row[i];
-        rgba[p + 1] = row[i + 1];
-        rgba[p + 2] = row[i + 2];
-        rgba[p + 3] = row[i + 3];
-      }
-      p += 4;
+      row[x] = v & 0xff;
     }
   }
-
   return { width, height, data: rgba };
 }
 
