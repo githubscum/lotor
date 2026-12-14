@@ -331,6 +331,83 @@ describe('chaptersFromCodexRollout', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // Backslash paths in patch headers (WO-L76-PATHS). A header sits in one of
+  // two shapes, decided by the character before it: after a real newline the
+  // patch text is raw, so backslashes are literal; after the two characters
+  // backslash + `n` it sits inside a JS/JSON string literal, where `\\` pairs
+  // unescape to one backslash. String.raw and explicit doubling keep the
+  // bytes the tests mean.
+  const rawBackslashBody = String.raw`*** Begin Patch
+*** Add File: C:\new\readme.txt
++hi
+*** End Patch`;
+
+  it('a raw apply_patch body keeps a backslash path literal', () => {
+    const [c] = chaptersFromCodexRollout([
+      prompt('Write a file', T(1)),
+      patchCall('call-1', 'apply_patch', rawBackslashBody, T(2)),
+      patchAnswer('call-1', 'Exit code: 0', T(3))
+    ].join('\n'));
+    assert.deepEqual(c.touched, ['C:\\new\\readme.txt'],
+      'raw: the \\n and \\r lookalikes inside the path are literal bytes, not escapes');
+  });
+
+  it('an exec script whose patch string escapes newlines unescapes backslash pairs', () => {
+    const script = String.raw`apply_patch << 'PATCH'
+"*** Begin Patch\n*** Add File: C:\\new\\readme.txt\n+hi\n*** End Patch"
+PATCH`;
+    const [c] = chaptersFromCodexRollout([
+      prompt('Write a file', T(1)),
+      patchCall('call-1', 'exec', script, T(2)),
+      patchAnswer('call-1', 'Script completed\nwall 0.0s', T(3))
+    ].join('\n'));
+    assert.deepEqual(c.touched, ['C:\\new\\readme.txt'],
+      'escaped: the \\\\ pairs in the script unescape to single backslashes');
+  });
+
+  it('a function_call whose JSON arguments carry the patch unescapes backslash pairs', () => {
+    const line = JSON.stringify({
+      timestamp: T(2), type: 'response_item',
+      payload: { type: 'function_call', name: 'apply_patch', call_id: 'call-3',
+        arguments: JSON.stringify({ input: '*** Begin Patch\n*** Add File: C:\\new\\readme.txt\n+hi\n*** End Patch' }) }
+    });
+    const [c] = chaptersFromCodexRollout([
+      prompt('Write a file', T(1)),
+      line
+    ].join('\n'));
+    assert.deepEqual(c.touched, ['C:\\new\\readme.txt'], 'JSON string escaping folds to single backslashes');
+  });
+
+  it('a raw patch whose lines end CRLF reports no trailing carriage return', () => {
+    const body = '*** Begin Patch\r\n*** Add File: C:\\new\\readme.txt\r\n+hi\r\n*** End Patch';
+    const [c] = chaptersFromCodexRollout([
+      prompt('Write a file', T(1)),
+      patchCall('call-1', 'apply_patch', body, T(2)),
+      patchAnswer('call-1', 'Exit code: 0', T(3))
+    ].join('\n'));
+    assert.deepEqual(c.touched, ['C:\\new\\readme.txt'], 'the trailing \\r is trimmed, the path is whole');
+  });
+
+  it('a refused raw patch with a backslash path is both touched and refused', () => {
+    const [c] = chaptersFromCodexRollout([
+      prompt('Write a file', T(1)),
+      patchCall('call-1', 'apply_patch', rawBackslashBody, T(2)),
+      patchAnswer('call-1', 'apply_patch verification failed: C:\\new\\readme.txt did not verify', T(3))
+    ].join('\n'));
+    assert.deepEqual(c.touched, ['C:\\new\\readme.txt']);
+    assert.deepEqual(c.refused, ['C:\\new\\readme.txt']);
+  });
+
+  it('an escaped body with one backslash and one forward-slash file lists both in order', () => {
+    const body = String.raw`"*** Begin Patch\n*** Add File: C:\\new\\readme.txt\n*** Update File: /work/b.txt\n+hi\n*** End Patch"`;
+    const [c] = chaptersFromCodexRollout([
+      prompt('Write two files', T(1)),
+      patchCall('call-1', 'apply_patch', body, T(2)),
+      patchAnswer('call-1', 'Exit code: 0', T(3))
+    ].join('\n'));
+    assert.deepEqual(c.touched, ['C:\\new\\readme.txt', '/work/b.txt']);
+  });
 });
 
 describe('chaptersBinding (what the queued proposal would put on the receipt)', () => {

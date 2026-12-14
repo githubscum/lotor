@@ -80,7 +80,11 @@
  *     file_path parameter, so this is a text match on the patch header and
  *     is a heuristic, named as such in KNOWN-LIMITS. Patches arrive two
  *     ways: a call named `apply_patch`, or one named `exec` whose input
- *     script contains the patch body.
+ *     script contains the patch body. A header sits in one of two shapes,
+ *     decided by the character before it: after a real newline (or at the
+ *     start of the body) the patch text is raw, so backslashes are literal;
+ *     anything else means the header sits inside a JS/JSON string literal,
+ *     where `\n` is two characters and a pair of backslashes means one.
  *   - A patch is SETTLED where the rollout states the outcome: an
  *     `apply_patch` answer opening `Exit code: 0` is landed, one opening
  *     `apply_patch verification failed` (or a non-zero exit, or status
@@ -325,7 +329,18 @@ function codexUserText(payload) {
   return plain ? plain.text : null;
 }
 
-const PATCH_FILE = /\*\*\* (?:Add|Update|Delete) File: ([^\n"\\]+?)(?=\\n|\n|"|$)/g;
+/**
+ * Which shape a patch header sits in is decided by the character immediately
+ * before `*** `: at the start of the body or after a real newline the patch
+ * is raw text — backslashes are literal and the path runs to the end of the
+ * line. Anything else — typically the `n` of an escaped `\n` — means the
+ * header sits inside a JS/JSON string literal, where `\n` and `\r` are two
+ * characters, a pair of backslashes means one, and the path ends at the
+ * next escaped newline, double quote, real newline or the end of the body.
+ */
+const PATCH_FILE_RAW = /(?<=^|\n)\*\*\* (?:Add|Update|Delete) File: ([^\n]+)/g;
+const PATCH_FILE_ESCAPED =
+  /(?<!^|\n)\*\*\* (?:Add|Update|Delete) File: ((?:[^\n"\\]|\\\\)+?)(?=\\n|\\r|"|\n|$)/g;
 
 /** The raw text of a tool call: patch bodies live in either field. */
 function codexCallBody(payload) {
@@ -347,9 +362,15 @@ function codexOutputText(output) {
 function codexPatchPaths(payload) {
   const raw = codexCallBody(payload);
   if (!raw.includes('*** ')) return [];
+  const hits = [];
+  for (const m of raw.matchAll(PATCH_FILE_RAW)) hits.push({ i: m.index, p: m[1], esc: false });
+  for (const m of raw.matchAll(PATCH_FILE_ESCAPED)) hits.push({ i: m.index, p: m[1], esc: true });
+  hits.sort((a, b) => a.i - b.i);
   const out = [];
-  for (const m of raw.matchAll(PATCH_FILE)) {
-    const p = m[1].trim();
+  for (const h of hits) {
+    // Escaped shape: each pair of backslashes is one. Raw shape: reported
+    // as written, no unescaping. Paths keep the slashes and case they had.
+    const p = (h.esc ? h.p.replace(/\\\\/g, '\\') : h.p).trim();
     if (p && !out.includes(p)) out.push(p);
   }
   return out;
@@ -683,7 +704,6 @@ export function chaptersReport(entries, opts = {}) {
     caveats: [
       'Intent is not recorded. A chapter shows which tools ran and which files were named, never why.',
       'A file count includes attempts. A refused file is one whose every answered write in that chapter came back as an error. Codex patches are settled only where the rollout states the outcome, and a Codex script that catches its own patch error reads as landed.',
-      'A Codex patch path written with backslashes is not listed at all, so a Codex file count can be low.',
       'A chapter title is the operator\'s own words, quoted. It is not a claim about what was done.',
       'Chapters come from transcripts on disk, not from the chain. The chain witnesses the session receipt, not this list.',
       'Codex sessions are not on the chain at all. Their chapters are unattested.',

@@ -3179,13 +3179,24 @@ this change carry no `outcome` and render exactly as they did.
   `Script failed` and `apply_patch verification failed` answers: over 3,020
   local rollout files it went from 1 to 57. A non-zero exit inside an
   `exec_command` answer (`Process exited with code N`) is still not counted.
-- **Codex paths written with backslashes are dropped (found 2026-12-14, not
-  fixed).** The patch-header match stops at a backslash, so `C:\work\a.txt`
-  reaches neither `touched` nor `refused`: a landed change is missing from the
-  view, not just mislabelled. In the same rollouts, 240 lines across 16 files
-  carry such a header. Forward-slash paths are read correctly. A fix has to
-  tell a raw path from an escaped one (`C:\new.txt` against a `\n` in a
-  script), which is why it is its own change. The report's caveats say this.
+- **Codex paths written with backslashes: closed 2026-12-14.** The patch-header
+  match stopped at a backslash, so `C:\work\a.txt` reached neither `touched`
+  nor `refused`. What comes just before the header now decides how the path is
+  read: after a real newline it is raw and taken whole; anywhere else it sits in
+  a string literal and each backslash pair is read as one. Old against new code
+  over 4,073 local rollout files: touched paths 323 -> 393, refused 4 -> 6, no
+  path lost, no other chapter field changed. Two shapes are still not handled: a
+  patch in a plain JS template literal (real newlines, doubled backslashes)
+  would be listed with the doubled backslashes, and a script that builds its
+  header by joining strings yields no path. The first was not seen in those
+  files; the second was, twice. One file spelled with `/` and with `\` counts
+  as two.
+- **Compressed Codex rollouts are skipped (found 2026-12-14, not fixed).**
+  `bin/chapters.js --codex <dir>` picks up `rollout-*.jsonl` only. Codex had
+  compressed 3,679 of those 4,073 files to `.zst`, and every rollout with a
+  patch path in it was among them, so on that machine the command lists no
+  changed Codex file and does not say it skipped any. The count above was taken
+  by decompressing them first.
 
 **What the 2026-11-04 narrowing added.** MCP session rows now carry
 `touchedRefused`, omitted when no item on the receipt has an `outcome`, because
