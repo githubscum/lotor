@@ -1,7 +1,7 @@
 <!-- known-limits:pin v1
- This file describes commit 24facb3f7f57dc0740cbf89c4c79eb5a8d74c870
+ This file describes commit 8e65a25d2f32875ff3212bb563c916882621b486
  stamped 2026-12-14
- subject: Merge branch 'pr98' into integrate
+ subject: chapters: settle Codex patches against their answers (limit 76, Codex half)
  body-sha256: f28aefe6a899165dfd4e75b96eef20f769379966b06e1c7ea0712d2f0ff1d815
  Re-stamp after updating this log: npm run limits-pin -- --stamp
  Divergent checkout? See: npm run limits-pin -- --check
