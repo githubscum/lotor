@@ -674,6 +674,115 @@ describe('chaptersReport', () => {
     assert.match(s.reason, /could not be decompressed/);
   });
 
+  it('a frame with a content checksum reads whole', { skip: zstdSkip }, () => {
+    // Each frame ends in 4 checksum bytes the frame header does not count;
+    // a walker that forgets them loses its place and never finds frame two.
+    const bytes = fs.readFileSync(CODEX_FIXTURE);
+    const withChecksum = { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } };
+    const compressed = zlib.zstdCompressSync(bytes, withChecksum);
+    assert.equal((compressed[4] >> 2) & 1, 1, 'checksum flag set in the frame descriptor');
+    const mid = Math.floor(bytes.length / 2);
+    const zst = path.join(tmp, 'rollout-checksum.jsonl.zst');
+    fs.writeFileSync(zst, Buffer.concat([
+      zlib.zstdCompressSync(bytes.subarray(0, mid), withChecksum),
+      zlib.zstdCompressSync(bytes.subarray(mid), withChecksum)
+    ]));
+    const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+    const s = r.sessions.find(x => x.runtime === 'codex');
+    assert.ok(s, 'codex session present');
+    assert.deepEqual(s.chapters, chaptersFromCodexRollout(codexText()));
+    assert.equal(s.reason, null);
+  });
+
+  it('a checksum frame with its checksum cut off or wrong is a reason', { skip: zstdSkip }, () => {
+    const compressed = zlib.zstdCompressSync(fs.readFileSync(CODEX_FIXTURE), {
+      params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 }
+    });
+    const flipped = Buffer.from(compressed);
+    flipped[flipped.length - 1] ^= 0xff;
+    const variants = [
+      ['last byte cut', compressed.subarray(0, compressed.length - 1)],
+      ['all four checksum bytes cut', compressed.subarray(0, compressed.length - 4)],
+      ['last byte flipped', flipped]
+    ];
+    for (const [name, bytes] of variants) {
+      const zst = path.join(tmp, 'rollout-checksum-bad.jsonl.zst');
+      fs.writeFileSync(zst, bytes);
+      const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+      const s = r.sessions.find(x => x.runtime === 'codex');
+      assert.ok(s, 'codex session present: ' + name);
+      assert.equal(s.chapters, null, name);
+      assert.match(s.reason, /could not be decompressed/, name);
+    }
+  });
+
+  // Block header, 3 bytes little-endian: (size << 3) | (type << 1) | last.
+  const blockHeader = (size, type, last) => {
+    const h = Buffer.alloc(3);
+    h.writeUIntLE((size << 3) | (type << 1) | last, 0, 3);
+    return h;
+  };
+
+  it('a repeated-byte block is one stored byte, whatever length it declares', { skip: zstdSkip }, () => {
+    // Hand-built frame: a raw block with the whole fixture, then an RLE
+    // block of 50000 newline bytes stored as a single byte. The chapters
+    // must not change just because the decompressed tail grew.
+    const bytes = fs.readFileSync(CODEX_FIXTURE);
+    const frame = Buffer.concat([
+      Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58]),
+      blockHeader(bytes.length, 0, 0),
+      bytes,
+      blockHeader(50000, 1, 1),
+      Buffer.from([0x0a])
+    ]);
+    const zst = path.join(tmp, 'rollout-rle.jsonl.zst');
+    fs.writeFileSync(zst, frame);
+    const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+    const s = r.sessions.find(x => x.runtime === 'codex');
+    assert.ok(s, 'codex session present');
+    assert.deepEqual(s.chapters, chaptersFromCodexRollout(codexText()));
+    assert.equal(s.reason, null);
+    // Minus its last byte the RLE block is missing the byte it stores.
+    const zstCut = path.join(tmp, 'rollout-rle-cut.jsonl.zst');
+    fs.writeFileSync(zstCut, frame.subarray(0, frame.length - 1));
+    const rCut = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zstCut }] });
+    const sCut = rCut.sessions.find(x => x.runtime === 'codex');
+    assert.ok(sCut, 'codex session present');
+    assert.equal(sCut.chapters, null);
+    assert.match(sCut.reason, /could not be decompressed/);
+  });
+
+  it('a dictionary id field is stepped over, and an unknown dictionary is a reason', { skip: zstdSkip }, () => {
+    // Hand-built frames, one raw last block each. A 4-byte id of zero means
+    // no dictionary and must be stepped over; a 1-byte id of 7 names one
+    // this reader has never been given.
+    const bytes = fs.readFileSync(CODEX_FIXTURE);
+    const noDictionary = Buffer.concat([
+      Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x03, 0x58, 0x00, 0x00, 0x00, 0x00]),
+      blockHeader(bytes.length, 0, 1),
+      bytes
+    ]);
+    const unknownDictionary = Buffer.concat([
+      Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x58, 0x07]),
+      blockHeader(bytes.length, 0, 1),
+      bytes
+    ]);
+    const zst = path.join(tmp, 'rollout-dict-none.jsonl.zst');
+    fs.writeFileSync(zst, noDictionary);
+    const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+    const s = r.sessions.find(x => x.runtime === 'codex');
+    assert.ok(s, 'codex session present');
+    assert.deepEqual(s.chapters, chaptersFromCodexRollout(codexText()));
+    assert.equal(s.reason, null);
+    const zstUnknown = path.join(tmp, 'rollout-dict-unknown.jsonl.zst');
+    fs.writeFileSync(zstUnknown, unknownDictionary);
+    const rUnknown = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zstUnknown }] });
+    const sUnknown = rUnknown.sessions.find(x => x.runtime === 'codex');
+    assert.ok(sUnknown, 'codex session present');
+    assert.equal(sUnknown.chapters, null);
+    assert.match(sUnknown.reason, /could not be decompressed/);
+  });
+
   it('a magic-bytes file on a Node without zstdDecompressSync says so, without a compressor', () => {
     const zst = path.join(tmp, 'rollout-noreader.jsonl.zst');
     fs.writeFileSync(zst, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00]));
