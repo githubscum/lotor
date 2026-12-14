@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
   chaptersFromClaudeTranscript,
@@ -554,6 +555,139 @@ describe('chaptersReport', () => {
     assert.equal(r.sessions.length, 1);
     assert.equal(r.sessions[0].chapters, null);
     assert.match(r.sessions[0].reason, /not found/);
+  });
+
+  // WO-L76-ZST: Codex compresses old rollouts to *.jsonl.zst, so the extra
+  // transcript loop must decompress a zstd frame instead of reading garbage.
+  const zstdSkip = typeof zlib.zstdCompressSync === 'function'
+    ? false
+    : 'this Node version has no zstdCompressSync to build the fixture with';
+
+  it('a zstd-compressed Codex rollout reads the same as the plain file', { skip: zstdSkip }, () => {
+    const zst = path.join(tmp, 'rollout-zst.jsonl.zst');
+    fs.writeFileSync(zst, zlib.zstdCompressSync(fs.readFileSync(CODEX_FIXTURE)));
+    const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+    const plain = codexRolloutMeta(codexText());
+    const s = r.sessions.find(x => x.runtime === 'codex');
+    assert.ok(s, 'codex session present');
+    assert.deepEqual(s.chapters, chaptersFromCodexRollout(codexText()));
+    assert.equal(s.sessionId, plain.sessionId);
+    assert.equal(s.model, plain.model);
+    assert.equal(s.opened, Date.parse(plain.startedAt));
+    assert.equal(s.closed, Date.parse(plain.endedAt));
+    assert.equal(s.reason, null);
+    assert.ok(s.caveats.some(t => /not attested by the chain/.test(t)), 'still unwitnessed');
+  });
+
+  it('a compressed rollout saved under a .jsonl name reads the same: detection is by content', { skip: zstdSkip }, () => {
+    // The name lies about the bytes, so only the magic can decide.
+    const zst = path.join(tmp, 'rollout-compressed.jsonl');
+    fs.writeFileSync(zst, zlib.zstdCompressSync(fs.readFileSync(CODEX_FIXTURE)));
+    const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+    const s = r.sessions.find(x => x.runtime === 'codex');
+    assert.ok(s, 'codex session present');
+    assert.deepEqual(s.chapters, chaptersFromCodexRollout(codexText()));
+    assert.equal(s.reason, null);
+  });
+
+  it('a truncated compressed rollout is a reason, not a throw', { skip: zstdSkip }, () => {
+    const compressed = zlib.zstdCompressSync(fs.readFileSync(CODEX_FIXTURE));
+    const zst = path.join(tmp, 'rollout-truncated.jsonl.zst');
+    fs.writeFileSync(zst, compressed.subarray(0, Math.floor(compressed.length / 2)));
+    const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+    const s = r.sessions.find(x => x.runtime === 'codex');
+    assert.ok(s, 'codex session present');
+    assert.equal(s.chapters, null);
+    assert.match(s.reason, /could not be decompressed/);
+  });
+
+  // WO-L76-ZST part 2: zstdDecompressSync reports no error on a cut file
+  // (it returns the partial bytes) or on two frames back to back (it returns
+  // only the first), so the chapters code must walk the frame structure itself.
+  const fillerText = () => {
+    let text = codexText();
+    while (text.length <= 600000) {
+      text += '{"type":"filler","x":"' + crypto.randomBytes(32).toString('hex') + '"}\n';
+    }
+    return text;
+  };
+
+  it('a cut that leaves blocks decodable is a reason: the partial bytes say nothing', { skip: zstdSkip }, () => {
+    const compressed = zlib.zstdCompressSync(Buffer.from(fillerText(), 'utf8'));
+    const cut = compressed.subarray(0, Math.floor(compressed.length * 0.9));
+    const zst = path.join(tmp, 'rollout-cut.jsonl.zst');
+    fs.writeFileSync(zst, cut);
+    // The premise, stated and wrapped: today's Node yields partial bytes with
+    // no error on this cut, which is the silent loss the test pins. A future
+    // Node that throws here decompresses differently out of the box; only the
+    // throw is forgiven, a premise that quietly fails still fails the test.
+    try {
+      assert.ok(zlib.zstdDecompressSync(cut).length > 0);
+    } catch (e) {
+      if (e.code === 'ERR_ASSERTION') throw e;
+    }
+    const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+    const s = r.sessions.find(x => x.runtime === 'codex');
+    assert.ok(s, 'codex session present');
+    assert.equal(s.chapters, null);
+    assert.match(s.reason, /could not be decompressed/);
+  });
+
+  it('the same file cut by its last byte alone is a reason too', { skip: zstdSkip }, () => {
+    const compressed = zlib.zstdCompressSync(Buffer.from(fillerText(), 'utf8'));
+    const zst = path.join(tmp, 'rollout-lastbyte.jsonl.zst');
+    fs.writeFileSync(zst, compressed.subarray(0, compressed.length - 1));
+    const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+    const s = r.sessions.find(x => x.runtime === 'codex');
+    assert.ok(s, 'codex session present');
+    assert.equal(s.chapters, null);
+    assert.match(s.reason, /could not be decompressed/);
+  });
+
+  it('two frames back to back read whole: the walk takes both', { skip: zstdSkip }, () => {
+    // zstdDecompressSync alone returns only the first frame, so this asserts
+    // the full text survived: both frames decompressed and joined.
+    const bytes = fs.readFileSync(CODEX_FIXTURE);
+    const mid = Math.floor(bytes.length / 2);
+    const zst = path.join(tmp, 'rollout-two-frames.jsonl.zst');
+    fs.writeFileSync(zst, Buffer.concat([
+      zlib.zstdCompressSync(bytes.subarray(0, mid)),
+      zlib.zstdCompressSync(bytes.subarray(mid))
+    ]));
+    const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+    const s = r.sessions.find(x => x.runtime === 'codex');
+    assert.ok(s, 'codex session present');
+    assert.deepEqual(s.chapters, chaptersFromCodexRollout(codexText()));
+    assert.equal(s.reason, null);
+  });
+
+  it('a complete frame followed by stray bytes is a reason: the tail was lost silently', { skip: zstdSkip }, () => {
+    const zst = path.join(tmp, 'rollout-stray.jsonl.zst');
+    fs.writeFileSync(zst, Buffer.concat([
+      zlib.zstdCompressSync(fs.readFileSync(CODEX_FIXTURE)),
+      Buffer.from('tail')
+    ]));
+    const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+    const s = r.sessions.find(x => x.runtime === 'codex');
+    assert.ok(s, 'codex session present');
+    assert.equal(s.chapters, null);
+    assert.match(s.reason, /could not be decompressed/);
+  });
+
+  it('a magic-bytes file on a Node without zstdDecompressSync says so, without a compressor', () => {
+    const zst = path.join(tmp, 'rollout-noreader.jsonl.zst');
+    fs.writeFileSync(zst, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00]));
+    const reader = zlib.zstdDecompressSync;
+    zlib.zstdDecompressSync = undefined;
+    try {
+      const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: zst }] });
+      const s = r.sessions.find(x => x.runtime === 'codex');
+      assert.ok(s, 'codex session present');
+      assert.equal(s.chapters, null);
+      assert.match(s.reason, /this Node version cannot read it/);
+    } finally {
+      zlib.zstdDecompressSync = reader;
+    }
   });
 
   it('renders one line per chapter and ends with what it cannot tell you', () => {

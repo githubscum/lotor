@@ -3191,12 +3191,21 @@ this change carry no `outcome` and render exactly as they did.
   header by joining strings yields no path. The first was not seen in those
   files; the second was, twice. One file spelled with `/` and with `\` counts
   as two.
-- **Compressed Codex rollouts are skipped (found 2026-12-14, not fixed).**
-  `bin/chapters.js --codex <dir>` picks up `rollout-*.jsonl` only. Codex had
-  compressed 3,679 of those 4,073 files to `.zst`, and every rollout with a
-  patch path in it was among them, so on that machine the command lists no
-  changed Codex file and does not say it skipped any. The count above was taken
-  by decompressing them first.
+- **Compressed Codex rollouts, half closed 2026-12-14.** Codex had compressed
+  3,679 of those 4,073 files to `.zst`, and every rollout with a patch path in it
+  was among them. The report now reads a zstd transcript it is handed, found by
+  its first bytes rather than its name. All 3,679 read the same as their
+  decompressed copies. Node returns the readable part of a cut-off zstd file, and
+  only the first of several frames, without an error, so the frames are walked
+  first. A file that is not whole frames end to end gets a reason and no
+  chapters. These files carry no checksum: damage that leaves the frame sizes
+  intact and still decodes is not noticed. A Node without `zstdDecompressSync`
+  gets a reason too.
+  **Still open (core):** `bin/chapters.js --codex <dir>` lists `rollout-*.jsonl`
+  only, so a directory still skips every compressed file and does not say so. The
+  fix is one pattern in `rolloutFiles()`, `/^rollout-.*\.jsonl(\.zst)?$/`, and
+  `bin/` is wholesale core, so it waits for a signing sitting. Until then a
+  compressed file is read only when it is named on the command line.
 
 **What the 2026-11-04 narrowing added.** MCP session rows now carry
 `touchedRefused`, omitted when no item on the receipt has an `outcome`, because

@@ -103,6 +103,9 @@
 
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+// Default import only: older Node has no `zstdDecompressSync`, and a named
+// import of it would fail to load the module there.
+import zlib from 'node:zlib';
 import { typeOf, resolveSince } from './since.js';
 
 const TITLE_LEN = 80;
@@ -563,6 +566,89 @@ function readFileSafe(p) {
   try { return fs.readFileSync(p); } catch { return null; }
 }
 
+// The zstd magic, first four bytes of every zstd frame.
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+
+/**
+ * Walk RFC 8878 frame structure and slice out each complete zstd frame.
+ * Node's zstdDecompressSync will not do this alone: on a cut file it returns
+ * the partial bytes with no error, and on two frames back to back it returns
+ * only the first. Codex's files carry no checksum and some no content size,
+ * so the only honest whole-file check is to walk the blocks ourselves.
+ * @param {Buffer} bytes
+ * @returns {Array<Buffer>|null} one subarray per complete frame, or null if
+ *   the bytes are not exactly a run of one or more complete frames
+ */
+function zstdFrames(bytes) {
+  const frames = [];
+  let pos = 0;
+  while (pos < bytes.length) {
+    const start = pos;
+    // 5 bytes minimum: the magic, then the frame header descriptor.
+    if (pos + 5 > bytes.length) return null;
+    if (!bytes.subarray(pos, pos + 4).equals(ZSTD_MAGIC)) return null;
+    const d = bytes[pos + 4];
+    const single = (d >> 5) & 1;
+    const fcs = d >> 6;
+    const checksum = (d >> 2) & 1;
+    // Magic and descriptor, a window byte unless single-segment, the
+    // dictionary id, then the content size. Size flag 0 means one byte when
+    // single-segment and no field at all otherwise.
+    pos += 5 + (single ? 0 : 1) + [0, 1, 2, 4][d & 3] + (fcs === 0 ? single : [0, 2, 4, 8][fcs]);
+    for (;;) {
+      // Block header: 3 bytes. A read past the end throws, so bound first.
+      if (pos + 3 > bytes.length) return null;
+      const h = bytes.readUIntLE(pos, 3);
+      pos += 3;
+      const last = h & 1;
+      const type = (h >> 1) & 3;
+      const size = h >> 3;
+      if (type === 3) return null; // reserved
+      pos += type === 1 ? 1 : size; // an RLE block stores one byte
+      if (pos > bytes.length) return null;
+      if (last) break;
+    }
+    if (checksum) {
+      pos += 4;
+      if (pos > bytes.length) return null;
+    }
+    frames.push(bytes.subarray(start, pos));
+  }
+  return frames;
+}
+
+/**
+ * Read transcript bytes as text, decompressing zstd frames when any are
+ * detected by content. Codex compresses old rollouts to *.jsonl.zst; a plain
+ * toString('utf8') on those yields garbage, so the reason names that instead
+ * of the session reading as one with no chapters.
+ * @param {Buffer} bytes
+ * @returns {{ text: string|null, reason: string|null }}
+ */
+function transcriptText(bytes) {
+  // Detect by the magic bytes, not the file name: a compressed file can sit
+  // under a .jsonl name and a plain one under .zst.
+  if (!bytes.subarray(0, 4).equals(ZSTD_MAGIC)) {
+    return { text: bytes.toString('utf8'), reason: null };
+  }
+  if (typeof zlib.zstdDecompressSync !== 'function') {
+    return { text: null, reason: 'transcript is zstd-compressed and this Node version cannot read it' };
+  }
+  try {
+    // The frame walk exists because Node returns a partial result without an
+    // error on a truncated or multi-frame file, losing both silently.
+    const frames = zstdFrames(bytes);
+    if (frames === null) {
+      return { text: null, reason: 'transcript is zstd-compressed and could not be decompressed' };
+    }
+    const parts = frames.map(frame => zlib.zstdDecompressSync(frame));
+    // One toString on the whole: a character can be split across frames.
+    return { text: Buffer.concat(parts).toString('utf8'), reason: null };
+  } catch {
+    return { text: null, reason: 'transcript is zstd-compressed and could not be decompressed' };
+  }
+}
+
 /**
  * Build the report.
  *
@@ -669,7 +755,12 @@ export function chaptersReport(entries, opts = {}) {
       extra.push(rec);
       continue;
     }
-    const text = bytes.toString('utf8');
+    const { text, reason } = transcriptText(bytes);
+    if (text === null) {
+      rec.reason = reason;
+      extra.push(rec);
+      continue;
+    }
     if (rec.runtime === 'codex') {
       const meta = codexRolloutMeta(text);
       rec.sessionId = meta.sessionId;
