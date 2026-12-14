@@ -1,8 +1,8 @@
 <!-- known-limits:pin v1
- This file describes commit 24facb3f7f57dc0740cbf89c4c79eb5a8d74c870
- stamped 2026-11-15
- subject: Merge branch 'pr98' into integrate
- body-sha256: 942161f1466d3d87695e665f6598e7b4a47d0020a9e605790947a7ef300bb175
+ This file describes commit 0d9d9d9eb99791f14b0a7e75b4c58f91e68d78bf
+ stamped 2026-12-14
+ subject: chapters: read zstd-compressed Codex rollouts (limit 76)
+ body-sha256: 15cad7cf70257358b476b5a3f802b7c6e20bdd30e7f41e0c17ecf6b95b52e509
  Re-stamp after updating this log: npm run limits-pin -- --stamp
  Divergent checkout? See: npm run limits-pin -- --check
 known-limits:pin end -->
@@ -3170,8 +3170,42 @@ this change carry no `outcome` and render exactly as they did.
   items whose `outcome` is `'error'`, keeping ok-is-sticky across receipts),
   and `bin/` is wholesale core, so it waits for a signing sitting.
   `reconcile.js` itself cannot fix it: it never sees the outcome.
-- **Codex chapters.** `chaptersFromCodexRollout` does not settle `apply_patch`
-  attempts against their output, so a refused patch still reads as a file.
+- **Codex chapters, narrowed 2026-12-14.** `chaptersFromCodexRollout` now
+  settles a patch against the answer with its `call_id`, and a refused patch
+  lands in the chapter's `refused`. It settles only where the rollout states
+  the outcome. A script that failed for another reason, or that held more than
+  one patch, stays unsettled. A script that catches its own patch error answers
+  `Script completed` and reads as landed. `failures` now also counts
+  `Script failed` and `apply_patch verification failed` answers: over 3,020
+  local rollout files it went from 1 to 57. A non-zero exit inside an
+  `exec_command` answer (`Process exited with code N`) is still not counted.
+- **Codex paths written with backslashes: closed 2026-12-14.** The patch-header
+  match stopped at a backslash, so `C:\work\a.txt` reached neither `touched`
+  nor `refused`. What comes just before the header now decides how the path is
+  read: after a real newline it is raw and taken whole; anywhere else it sits in
+  a string literal and each backslash pair is read as one. Old against new code
+  over 4,073 local rollout files: touched paths 323 -> 393, refused 4 -> 6, no
+  path lost, no other chapter field changed. Two shapes are still not handled: a
+  patch in a plain JS template literal (real newlines, doubled backslashes)
+  would be listed with the doubled backslashes, and a script that builds its
+  header by joining strings yields no path. The first was not seen in those
+  files; the second was, twice. One file spelled with `/` and with `\` counts
+  as two.
+- **Compressed Codex rollouts, half closed 2026-12-14.** Codex had compressed
+  3,679 of those 4,073 files to `.zst`, and every rollout with a patch path in it
+  was among them. The report now reads a zstd transcript it is handed, found by
+  its first bytes rather than its name. All 3,679 read the same as their
+  decompressed copies. Node returns the readable part of a cut-off zstd file, and
+  only the first of several frames, without an error, so the frames are walked
+  first. A file that is not whole frames end to end gets a reason and no
+  chapters. These files carry no checksum: damage that leaves the frame sizes
+  intact and still decodes is not noticed. A Node without `zstdDecompressSync`
+  gets a reason too.
+  **Still open (core):** `bin/chapters.js --codex <dir>` lists `rollout-*.jsonl`
+  only, so a directory still skips every compressed file and does not say so. The
+  fix is one pattern in `rolloutFiles()`, `/^rollout-.*\.jsonl(\.zst)?$/`, and
+  `bin/` is wholesale core, so it waits for a signing sitting. Until then a
+  compressed file is read only when it is named on the command line.
 
 **What the 2026-11-04 narrowing added.** MCP session rows now carry
 `touchedRefused`, omitted when no item on the receipt has an `outcome`, because
