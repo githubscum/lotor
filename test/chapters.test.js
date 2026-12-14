@@ -169,6 +169,168 @@ describe('chaptersFromCodexRollout', () => {
     assert.equal(m.startedAt, '2026-09-06T12:00:00.000Z');
     assert.equal(m.endedAt, '2026-09-06T12:10:02.000Z');
   });
+
+  // Patch settle scenarios, one prompt, a patch call and the answer with
+  // the same call_id. Output shapes measured on real rollouts: a string, or
+  // an array of {text} chunks; apply_patch answers open with `Exit code: N`
+  // or `apply_patch verification failed`; exec answers with `Script
+  // completed` / `Script failed` (+ `Script error:` and its cause).
+  const rl = (ts, payload) => JSON.stringify({ timestamp: ts, type: 'response_item', payload });
+  const prompt = (text, ts) => rl(ts, {
+    type: 'message', role: 'user',
+    content: [{ type: 'input_text', text }],
+    internal_chat_message_metadata_passthrough: { content_item_kinds: ['user.text'] }
+  });
+  const patchCall = (callId, name, body, ts) => rl(ts, {
+    type: 'custom_tool_call', id: `ctc-${callId}`, call_id: callId, name, input: body
+  });
+  const patchAnswer = (callId, output, ts) => rl(ts, {
+    type: 'custom_tool_call_output', id: `ctco-${callId}`, call_id: callId, output
+  });
+  const patchBody = '*** Begin Patch\n*** Add File: /work/a.txt\n+hi\n*** End Patch';
+  const twoPatchBody = `${patchBody}\n*** Begin Patch\n*** Add File: /work/b.txt\n+hi\n*** End Patch`;
+  const refusedText = 'apply_patch verification failed: /work/a.txt did not verify';
+  const scriptRefused = 'Script failed\npatch log\nScript error:\napply_patch verification failed: /work/a.txt did not verify';
+  const scriptOtherError = 'Script failed\nScript error:\nexited with code 12';
+  const T = ts => `2026-09-06T12:00:${String(ts).padStart(2, '0')}.000Z`;
+
+  it('an apply_patch answer opening Exit code: 0 settles landed and leaves no refused key', () => {
+    const [c] = chaptersFromCodexRollout([
+      prompt('Patch a file', T(1)),
+      patchCall('call-1', 'apply_patch', patchBody, T(2)),
+      patchAnswer('call-1', 'Exit code: 0\nWall time: 0.1 seconds\nOutput:\nSuccess. Updated the following files:\nM /work/a.txt', T(3))
+    ].join('\n'));
+    assert.deepEqual(c.touched, ['/work/a.txt']);
+    assert.equal('refused' in c, false, 'landed: no refused key, not just an empty one');
+    assert.equal(c.failures, 0);
+  });
+
+  it('an apply_patch answer opening apply_patch verification failed settles refused', () => {
+    const [c] = chaptersFromCodexRollout([
+      prompt('Patch a file', T(1)),
+      patchCall('call-1', 'apply_patch', patchBody, T(2)),
+      patchAnswer('call-1', refusedText, T(3))
+    ].join('\n'));
+    assert.deepEqual(c.touched, ['/work/a.txt'], 'the attempt is still recorded');
+    assert.deepEqual(c.refused, ['/work/a.txt']);
+  });
+
+  it('an exec patch refusal read from array output settles refused', () => {
+    const [c] = chaptersFromCodexRollout([
+      prompt('Patch a file', T(1)),
+      patchCall('call-1', 'exec', patchBody, T(2)),
+      patchAnswer('call-1', [{ text: scriptRefused }, { text: 'stderr: retry exhausted' }], T(3))
+    ].join('\n'));
+    assert.deepEqual(c.refused, ['/work/a.txt'], 'array output is read as one text, chunks joined');
+    assert.equal(c.failures, 1, 'the joined text opens Script failed, so it counts');
+  });
+
+  it('an exec script that failed for another reason stays unsettled and counts one failure', () => {
+    const [c] = chaptersFromCodexRollout([
+      prompt('Patch a file', T(1)),
+      patchCall('call-1', 'exec', patchBody, T(2)),
+      patchAnswer('call-1', scriptOtherError, T(3))
+    ].join('\n'));
+    assert.deepEqual(c.touched, ['/work/a.txt'], 'the attempt is still recorded');
+    assert.equal('refused' in c, false, 'unsettled: the patch may have landed before the crash');
+    assert.equal(c.failures, 1);
+  });
+
+  it('an exec patch refusal in a two-patch script stays unsettled', () => {
+    const [c] = chaptersFromCodexRollout([
+      prompt('Patch two files', T(1)),
+      patchCall('call-1', 'exec', twoPatchBody, T(2)),
+      patchAnswer('call-1', scriptRefused, T(3))
+    ].join('\n'));
+    assert.equal('refused' in c, false, 'with two patches, some may have landed');
+    assert.deepEqual(c.touched, ['/work/a.txt', '/work/b.txt']);
+  });
+
+  it('ok is sticky per chapter and path, refused then landed and landed then refused', () => {
+    const refusedThenLanded = chaptersFromCodexRollout([
+      prompt('Patch a file', T(1)),
+      patchCall('call-1', 'apply_patch', patchBody, T(2)),
+      patchAnswer('call-1', refusedText, T(3)),
+      patchCall('call-2', 'apply_patch', patchBody, T(4)),
+      patchAnswer('call-2', 'Exit code: 0', T(5))
+    ].join('\n'));
+    assert.equal('refused' in refusedThenLanded[0], false, 'the landed answer sticks over the refusal');
+
+    const landedThenRefused = chaptersFromCodexRollout([
+      prompt('Patch a file', `2026-09-06T12:01:01.000Z`),
+      patchCall('call-1', 'apply_patch', patchBody, `2026-09-06T12:01:02.000Z`),
+      patchAnswer('call-1', 'Exit code: 0', `2026-09-06T12:01:03.000Z`),
+      patchCall('call-2', 'apply_patch', patchBody, `2026-09-06T12:01:04.000Z`),
+      patchAnswer('call-2', refusedText, `2026-09-06T12:01:05.000Z`)
+    ].join('\n'));
+    assert.equal('refused' in landedThenRefused[0], false, 'the landed answer sticks over the refusal');
+  });
+
+  it('an answer arriving after the next prompt settles the chapter where the attempt was made', () => {
+    const ch = chaptersFromCodexRollout([
+      prompt('Patch a file', T(1)),
+      patchCall('call-1', 'apply_patch', patchBody, T(2)),
+      prompt('Second prompt, same path', T(4)),
+      patchAnswer('call-1', refusedText, T(5))
+    ].join('\n'));
+    assert.equal(ch.length, 2);
+    assert.deepEqual(ch[0].refused, ['/work/a.txt'], 'the first chapter is settled, not the open one');
+    assert.equal('refused' in ch[1], false);
+    assert.deepEqual(ch[1].touched, []);
+  });
+
+  it('a patch with no answer keeps the path in touched and never marks refused', () => {
+    const [c] = chaptersFromCodexRollout([
+      prompt('Patch a file', T(1)),
+      patchCall('call-1', 'apply_patch', patchBody, T(2))
+    ].join('\n'));
+    assert.deepEqual(c.touched, ['/work/a.txt']);
+    assert.equal('refused' in c, false, 'unanswered is unmarked, not refused');
+  });
+
+  it('failures count one per answer, for a refusal, an exec refusal and an exec other-failure', () => {
+    const [c] = chaptersFromCodexRollout([
+      prompt('Patch a file', T(1)),
+      patchCall('call-1', 'apply_patch', patchBody, T(2)),
+      patchAnswer('call-1', refusedText, T(3)),
+      patchCall('call-2', 'exec', patchBody, T(4)),
+      patchAnswer('call-2', scriptRefused, T(5)),
+      patchCall('call-3', 'exec', patchBody, T(6)),
+      patchAnswer('call-3', scriptOtherError, T(7))
+    ].join('\n'));
+    assert.equal(c.failures, 3, 'at most one per answer, one for each');
+  });
+
+  it('chaptersBinding digest is the same with and without refused', () => {
+    const ch = chaptersFromCodexRollout([
+      prompt('Patch a file', T(1)),
+      patchCall('call-1', 'apply_patch', patchBody, T(2)),
+      patchAnswer('call-1', refusedText, T(3))
+    ].join('\n'));
+    assert.ok(ch[0].refused?.length, 'the scenario really carries a refusal');
+    const bare = ch.map(c => { const { refused, ...rest } = c; return rest; });
+    assert.equal(chaptersBinding(ch).digest, chaptersBinding(bare).digest);
+  });
+
+  it('renderChapters prints the refused count for a Codex chapter', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotor-codex-settle-'));
+    try {
+      const rolloutFile = path.join(dir, 'rollout-settle.jsonl');
+      fs.writeFileSync(rolloutFile, [
+        JSON.stringify({
+          timestamp: '2026-09-06T12:00:00.000Z', ordinal: 0, type: 'session_meta',
+          payload: { session_id: 'codex-777', id: 'codex-777', cwd: '/work', originator: 'Codex CLI', source: 'cli', thread_source: 'cli' }
+        }),
+        prompt('Patch a file', T(1)),
+        patchCall('call-1', 'apply_patch', patchBody, T(2)),
+        patchAnswer('call-1', refusedText, T(3))
+      ].join('\n'));
+      const r = chaptersReport([], { extraTranscripts: [{ runtime: 'codex', path: rolloutFile }] });
+      assert.match(renderChapters(r), /1 file, 1 refused/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('chaptersBinding (what the queued proposal would put on the receipt)', () => {

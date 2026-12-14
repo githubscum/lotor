@@ -68,13 +68,30 @@
  *   - `response_item` / `function_call` (name, arguments: JSON string) and
  *     `custom_tool_call` (name, input: string) are tool calls. Seen names:
  *     exec_command, exec, apply_patch, spawn_agent, send_message,
- *     automation_update. Outputs are `function_call_output` /
- *     `custom_tool_call_output` with an `output` string that, for shell and
- *     patch tools, opens with `Exit code: N`.
+ *     automation_update. Outputs come as `function_call_output` /
+ *     `custom_tool_call_output`, whose `output` is either a string or an
+ *     array of `{text}` chunks (joined with newlines when read). Each
+ *     answer carries the call's `call_id`. Shapes seen on real rollouts:
+ *     shell and patch tools answer `Exit code: N`; the `exec` tool answers
+ *     `Script completed` when its script finished and `Script failed` when
+ *     it did not (with a `Script error:` line for the cause).
  *   - Touched paths come from apply_patch bodies: `*** Add File:`,
  *     `*** Update File:`, `*** Delete File:` lines. Codex has no structured
  *     file_path parameter, so this is a text match on the patch header and
- *     is a heuristic, named as such in KNOWN-LIMITS.
+ *     is a heuristic, named as such in KNOWN-LIMITS. Patches arrive two
+ *     ways: a call named `apply_patch`, or one named `exec` whose input
+ *     script contains the patch body.
+ *   - A patch is SETTLED where the rollout states the outcome: an
+ *     `apply_patch` answer opening `Exit code: 0` is landed, one opening
+ *     `apply_patch verification failed` (or a non-zero exit, or status
+ *     `failed`) is refused; an `exec` answer opening `Script completed` is
+ *     landed, and one opening `Script failed` whose `Script error:` line is
+ *     followed by `apply_patch verification failed` is refused — but only
+ *     for a script with exactly one `*** Begin Patch`. Any other exec
+ *     failure may have landed the patch already, so those attempts stay
+ *     unsettled: listed in `touched`, never in `refused`. A script that
+ *     catches its own patch error answers `Script completed` and so reads
+ *     as landed.
  *   - Sub-agent rollouts (`thread_source: subagent`) replay the parent's
  *     operator prompts with identical timestamps before their own work. They
  *     chapter the same way; the meta line says they are sub-agents.
@@ -150,6 +167,42 @@ function makeBook() {
   };
 }
 
+/**
+ * Shared settle bookkeeping, one copy for both runtimes: a file path was
+ * attempted, an answer later says how it went, and the mark is per chapter
+ * and path. `ok` is sticky within a chapter, the same rule the parser
+ * applies: one landed write is a write. `refused` is stamped only on a
+ * chapter that has one, in `touched` order, so an unmarked chapter keeps
+ * exactly the shape it has always had. The attempt is settled into the
+ * chapter where it was made, even if the answer arrives after the next
+ * prompt opened a new one.
+ */
+function makeSettler() {
+  const attempts = new Map();
+  const settled = new Map(); // chapter -> Map(path -> 'ok' | 'error')
+  return {
+    remember(id, record) { if (id) attempts.set(id, record); },
+    get(id) { return attempts.get(id) ?? null; },
+    settle(id, errored) {
+      const a = attempts.get(id);
+      if (!a) return;
+      let m = settled.get(a.chapter);
+      if (!m) { m = new Map(); settled.set(a.chapter, m); }
+      for (const path of a.paths) {
+        if (!errored) m.set(path, 'ok');
+        else if (m.get(path) !== 'ok') m.set(path, 'error');
+      }
+    },
+    stamp(chapters) {
+      for (const c of chapters) {
+        const m = settled.get(c);
+        const refused = m ? c.touched.filter(p => m.get(p) === 'error') : [];
+        if (refused.length) c.refused = refused;
+      }
+    }
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* Claude Code                                                         */
 /* ------------------------------------------------------------------ */
@@ -199,19 +252,10 @@ const FILE_TOOLS = { Edit: 'file_path', Write: 'file_path', NotebookEdit: 'noteb
 export function chaptersFromClaudeTranscript(jsonlText) {
   const book = makeBook();
   // Limit 76. A file tool's tool_use is an attempt, and the tool_result that
-  // answers it says how it went. attempts: tool_use id -> { chapter, path }.
-  // settled: chapter -> Map(path -> 'ok' | 'error'). `ok` is sticky within a
-  // chapter, the same rule the parser applies: one landed write is a write.
-  const attempts = new Map();
-  const settled = new Map();
-  const settle = (id, isError) => {
-    const a = attempts.get(id);
-    if (!a) return;
-    if (!settled.has(a.chapter)) settled.set(a.chapter, new Map());
-    const m = settled.get(a.chapter);
-    if (!isError) m.set(a.path, 'ok');
-    else if (m.get(a.path) !== 'ok') m.set(a.path, 'error');
-  };
+  // answers it says how it went. The settler holds the attempt and marks it
+  // ok or error per chapter and path; the settle/refused logic is shared
+  // with the Codex side (one copy, no drift).
+  const settler = makeSettler();
   for (const e of parseLines(jsonlText)) {
     const msg = e?.message;
     if (!msg) continue;
@@ -220,7 +264,7 @@ export function chaptersFromClaudeTranscript(jsonlText) {
     if (msg.role === 'user') {
       if (Array.isArray(msg.content)) {
         for (const item of msg.content) {
-          if (item?.type === 'tool_result') settle(item.tool_use_id, item.is_error === true);
+          if (item?.type === 'tool_result') settler.settle(item.tool_use_id, item.is_error === true);
         }
       }
       if (e.isSidechain !== true) {
@@ -245,17 +289,12 @@ export function chaptersFromClaudeTranscript(jsonlText) {
         const p = key ? item.input?.[key] : undefined;
         if (typeof p === 'string' && p) {
           const chapter = book.path(ts, p);
-          if (item.id) attempts.set(item.id, { chapter, path: p });
+          settler.remember(item.id, { chapter, paths: [p] });
         }
       }
     }
   }
-  // `refused` appears only on a chapter that has one, so a chapter with no
-  // refused write keeps exactly the shape it has always had.
-  for (const [chapter, m] of settled) {
-    const refused = chapter.touched.filter(p => m.get(p) === 'error');
-    if (refused.length) chapter.refused = refused;
-  }
+  settler.stamp(book.chapters);
   return book.chapters;
 }
 
@@ -288,11 +327,25 @@ function codexUserText(payload) {
 
 const PATCH_FILE = /\*\*\* (?:Add|Update|Delete) File: ([^\n"\\]+?)(?=\\n|\n|"|$)/g;
 
-/** Paths named in an apply_patch body, wherever it sits in the call. */
-function codexPatchPaths(payload) {
-  const raw = typeof payload.input === 'string'
+/** The raw text of a tool call: patch bodies live in either field. */
+function codexCallBody(payload) {
+  return typeof payload.input === 'string'
     ? payload.input
     : (typeof payload.arguments === 'string' ? payload.arguments : '');
+}
+
+/** An answer's `output` read as text; anything without text is empty. */
+function codexOutputText(output) {
+  if (typeof output === 'string') return output;
+  if (Array.isArray(output)) {
+    return output.filter(i => typeof i?.text === 'string').map(i => i.text).join('\n');
+  }
+  return '';
+}
+
+/** Paths named in an apply_patch body, wherever it sits in the call. */
+function codexPatchPaths(payload) {
+  const raw = codexCallBody(payload);
   if (!raw.includes('*** ')) return [];
   const out = [];
   for (const m of raw.matchAll(PATCH_FILE)) {
@@ -303,11 +356,47 @@ function codexPatchPaths(payload) {
 }
 
 /**
+ * How an answer settles a remembered patch call: 'ok', 'error', or null for
+ * unsettled — the rollout never said whether the patch landed.
+ */
+function codexPatchOutcome(name, patches, text, payload) {
+  if (name === 'apply_patch') {
+    if (payload.status === 'failed') return 'error';
+    const m = /^Exit code:\s*(-?\d+)/.exec(text);
+    if (m) return Number(m[1]) === 0 ? 'ok' : 'error';
+    if (text.startsWith('apply_patch verification failed')) return 'error';
+    return null;
+  }
+  if (name === 'exec') {
+    if (text.startsWith('Script completed')) return 'ok';
+    // A script that failed at its patch AND the line after `Script error:`
+    // names the refusal, with exactly one patch in the body: that patch is
+    // refused. A script that failed for another reason may have landed its
+    // patch already (and one that catches its own patch error reads as
+    // landed), and with more than one patch some may have landed: unsettled.
+    if (patches === 1 && text.startsWith('Script failed')) {
+      const lines = text.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].startsWith('Script error:') &&
+            lines[i + 1]?.startsWith('apply_patch verification failed')) return 'error';
+      }
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
  * @param {string} jsonlText raw Codex rollout
  * @returns {Array} chapters
  */
 export function chaptersFromCodexRollout(jsonlText) {
   const book = makeBook();
+  // Limit 76. A patch call whose answer says how it went is settled, the
+  // same settle/refused logic the Claude side applies (one copy). The
+  // answer carries the call's `call_id`, and its opening text tells landed
+  // from refused; anything else stays unsettled and its paths stay in `touched`.
+  const settler = makeSettler();
   for (const o of parseLines(jsonlText)) {
     if (o?.type !== 'response_item') continue;
     const p = o.payload || {};
@@ -322,21 +411,44 @@ export function chaptersFromCodexRollout(jsonlText) {
         }
         break;
       case 'function_call':
-      case 'custom_tool_call':
+      case 'custom_tool_call': {
         book.call(ts, p.name);
-        for (const path of codexPatchPaths(p)) book.path(ts, path);
+        let chapter = null;
+        const paths = codexPatchPaths(p);
+        for (const path of paths) chapter = book.path(ts, path);
+        if (chapter && p.call_id) {
+          // A patch attempt carries its chapter, its paths, its tool name
+          // and how many discrete patches the body held (the exec settle
+          // rule only trusts a one-patch script).
+          const body = codexCallBody(p);
+          settler.remember(p.call_id, {
+            chapter, paths, name: p.name,
+            patches: (body.match(/\*\*\* Begin Patch/g) || []).length
+          });
+        }
         break;
+      }
       case 'function_call_output':
       case 'custom_tool_call_output': {
-        const out = typeof p.output === 'string' ? p.output : '';
-        const m = /^Exit code:\s*(-?\d+)/.exec(out);
-        if ((m && Number(m[1]) !== 0) || p.status === 'failed') book.fail(ts);
+        // Failures: one per answer that ran, whatever the shape.
+        const text = codexOutputText(p.output);
+        const m = /^Exit code:\s*(-?\d+)/.exec(text);
+        if ((m && Number(m[1]) !== 0) ||
+            text.startsWith('Script failed') ||
+            text.startsWith('apply_patch verification failed') ||
+            p.status === 'failed') book.fail(ts);
+        const attempt = settler.get(p.call_id);
+        if (attempt) {
+          const outcome = codexPatchOutcome(attempt.name, attempt.patches, text, p);
+          if (outcome) settler.settle(p.call_id, outcome === 'error');
+        }
         break;
       }
       default:
         break;
     }
   }
+  settler.stamp(book.chapters);
   return book.chapters;
 }
 
@@ -570,7 +682,8 @@ export function chaptersReport(entries, opts = {}) {
     sessions: out,
     caveats: [
       'Intent is not recorded. A chapter shows which tools ran and which files were named, never why.',
-      'A file count includes attempts. A refused file is one whose every answered write in that chapter came back as an error; Claude Code transcripts only, Codex rollouts are not settled.',
+      'A file count includes attempts. A refused file is one whose every answered write in that chapter came back as an error. Codex patches are settled only where the rollout states the outcome, and a Codex script that catches its own patch error reads as landed.',
+      'A Codex patch path written with backslashes is not listed at all, so a Codex file count can be low.',
       'A chapter title is the operator\'s own words, quoted. It is not a claim about what was done.',
       'Chapters come from transcripts on disk, not from the chain. The chain witnesses the session receipt, not this list.',
       'Codex sessions are not on the chain at all. Their chapters are unattested.',

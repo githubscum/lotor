@@ -1,8 +1,8 @@
 <!-- known-limits:pin v1
  This file describes commit 24facb3f7f57dc0740cbf89c4c79eb5a8d74c870
- stamped 2026-11-15
+ stamped 2026-12-14
  subject: Merge branch 'pr98' into integrate
- body-sha256: 942161f1466d3d87695e665f6598e7b4a47d0020a9e605790947a7ef300bb175
+ body-sha256: f28aefe6a899165dfd4e75b96eef20f769379966b06e1c7ea0712d2f0ff1d815
  Re-stamp after updating this log: npm run limits-pin -- --stamp
  Divergent checkout? See: npm run limits-pin -- --check
 known-limits:pin end -->
@@ -3170,8 +3170,22 @@ this change carry no `outcome` and render exactly as they did.
   items whose `outcome` is `'error'`, keeping ok-is-sticky across receipts),
   and `bin/` is wholesale core, so it waits for a signing sitting.
   `reconcile.js` itself cannot fix it: it never sees the outcome.
-- **Codex chapters.** `chaptersFromCodexRollout` does not settle `apply_patch`
-  attempts against their output, so a refused patch still reads as a file.
+- **Codex chapters, narrowed 2026-12-14.** `chaptersFromCodexRollout` now
+  settles a patch against the answer with its `call_id`, and a refused patch
+  lands in the chapter's `refused`. It settles only where the rollout states
+  the outcome. A script that failed for another reason, or that held more than
+  one patch, stays unsettled. A script that catches its own patch error answers
+  `Script completed` and reads as landed. `failures` now also counts
+  `Script failed` and `apply_patch verification failed` answers: over 3,020
+  local rollout files it went from 1 to 57. A non-zero exit inside an
+  `exec_command` answer (`Process exited with code N`) is still not counted.
+- **Codex paths written with backslashes are dropped (found 2026-12-14, not
+  fixed).** The patch-header match stops at a backslash, so `C:\work\a.txt`
+  reaches neither `touched` nor `refused`: a landed change is missing from the
+  view, not just mislabelled. In the same rollouts, 240 lines across 16 files
+  carry such a header. Forward-slash paths are read correctly. A fix has to
+  tell a raw path from an escaped one (`C:\new.txt` against a `\n` in a
+  script), which is why it is its own change. The report's caveats say this.
 
 **What the 2026-11-04 narrowing added.** MCP session rows now carry
 `touchedRefused`, omitted when no item on the receipt has an `outcome`, because
