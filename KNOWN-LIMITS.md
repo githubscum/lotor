@@ -1,8 +1,8 @@
 <!-- known-limits:pin v1
- This file describes commit 67ce41d738ee6df92c9a34c778bd22c906f24493
+ This file describes commit 0d9d9d9eb99791f14b0a7e75b4c58f91e68d78bf
  stamped 2026-12-14
- subject: chapters: read Codex patch paths that contain backslashes (limit 76)
- body-sha256: f996f03a128e1e919c69481a228dd120dbebf6ef95bd9b73ccb1a9791fffb503
+ subject: chapters: read zstd-compressed Codex rollouts (limit 76)
+ body-sha256: 15cad7cf70257358b476b5a3f802b7c6e20bdd30e7f41e0c17ecf6b95b52e509
  Re-stamp after updating this log: npm run limits-pin -- --stamp
  Divergent checkout? See: npm run limits-pin -- --check
 known-limits:pin end -->
