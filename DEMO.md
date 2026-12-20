@@ -8,19 +8,25 @@ This demo shows the complete flow: an agent proposes an action, the gate **fails
 npm install
 ```
 
-## Reset (to start fresh)
+## Use a throwaway store
 
-Remove the chain and keys to start with a clean slate:
+Lotor keeps one store for its receipts and keys at `~/.lotor` (or wherever `LOTOR_HOME` points), and the demo appends to it — the chain is append-only, so nothing the demo writes can be removed afterwards. Point the demo at a throwaway store first and it touches nothing real. The variable lasts for this terminal only, so run every step in the same terminal.
+
+These commands clear any earlier demo store and point `LOTOR_HOME` at it:
 
 **PowerShell:**
 ```powershell
-Remove-Item -Recurse -Force receipts, keys
+$env:LOTOR_HOME = Join-Path ([IO.Path]::GetTempPath()) 'lotor-demo'
+Remove-Item -Recurse -Force (Join-Path ([IO.Path]::GetTempPath()) 'lotor-demo') -ErrorAction SilentlyContinue
 ```
 
 **Bash:**
 ```bash
-rm -rf receipts keys
+export LOTOR_HOME="${TMPDIR:-/tmp}/lotor-demo"
+rm -rf "${TMPDIR:-/tmp}/lotor-demo"
 ```
+
+The delete names the demo path in full rather than `LOTOR_HOME`, so it can never remove a real store.
 
 ## Step 1: Initialize the approval key
 
@@ -30,7 +36,7 @@ The owner sets a passphrase once. The private key is **never written to disk** �
 npm run approve:init
 ```
 
-You'll be prompted for a passphrase (and confirmation). Only the public key is written to `keys/approval.pub`.
+You'll be prompted for a passphrase (and confirmation). Only the public key is written, to `keys/approval.pub` inside the demo store. If a key is already there, the command refuses to run (exit 2) rather than overwrite it.
 
 **Note:** This command requires a TTY and cannot be run in a non-interactive environment.
 
@@ -44,7 +50,7 @@ npm run ingest -- test-data/sample-session.jsonl
 
 **Expected output:**
 ```
-Ingested session. Chain entry seq=0, hash=<first-16-chars>...
+Ingested session <session-id> subsession=0 seq=0 hash=<first-16-chars>...
 ```
 
 ## Step 3: Attempt a gated action WITHOUT approval
@@ -87,6 +93,8 @@ npm run approve -- --action-file test-data/sample-action.json --out my-token.jso
 
 The token file (`my-token.json`) is gitignored — do not commit it.
 
+A token is valid for **60 minutes** and for **one use**. Sign it, spend it on step 5, and it is spent; a retry or a replay after that is denied.
+
 **Note:** This command requires a TTY and cannot be run in a non-interactive environment.
 
 ## Step 5: Attempt the same action WITH approval
@@ -119,8 +127,27 @@ npm run receipts
 **Expected:** A morning-after summary showing:
 - Total chain entries: 3
 - Session receipts: 1
-- Gated actions: 1 approved, 1 denied
-- Chain integrity: ✓ Chain intact
+- Approved: 1
+- Denied: 1
+- Status: ✓ Chain intact
+
+## Clean up
+
+The demo store is no longer needed. Delete it with the same full-path commands and clear the variable, so later commands in this terminal use the real store again. Also delete the token file from step 4.
+
+**PowerShell:**
+```powershell
+Remove-Item -Recurse -Force (Join-Path ([IO.Path]::GetTempPath()) 'lotor-demo') -ErrorAction SilentlyContinue
+Remove-Item Env:LOTOR_HOME
+Remove-Item my-token.json -ErrorAction SilentlyContinue
+```
+
+**Bash:**
+```bash
+rm -rf "${TMPDIR:-/tmp}/lotor-demo"
+unset LOTOR_HOME
+rm -f my-token.json
+```
 
 ## What This Proves
 

@@ -66,6 +66,8 @@ The manual JSON method above remains the fallback for Claude Code and any client
 ## Tools Available
 
 - `query_receipts`: Query receipt summaries from the chain (most recent first). Optional params: `limit`, `sessionId`.
+- `sessions_since`: What happened while you were not looking. Summarises every session recorded in the chain since a point in time, grouped by session, with what each one ran and which files it touched. Gate decisions whose row states a session id are listed under that session; rows with no session id are reported unattributed. Params: `since`, `excludeSessionId`, `includeQuiet`, `limit`.
+- `sessions_live`: What the other windows are doing right now: reads the live transcripts of sessions that have opened but not yet written a close receipt, so it sees work in progress the chain cannot. Awareness, not evidence: these readings are unsigned, are not in the chain, and change as the sessions run. Params: `excludeSessionId`, `staleAfterMinutes`, `withinHours`.
 - `verify_chain`: Verify chain integrity. Returns `{ ok, brokenAt?, reason?, entryCount }`.
 - `lotor_status`: Report runtime status: store location, receipt count, chain integrity, herding mode, whether the signing gate is set up, and whether the recording and gating hooks are actually registered. Worth calling first: a key that is set up but a hook that is not registered means nothing is gated.
 - `gated_action`: Fail-closed gate. Denies an action unless a valid owner-signed approval token is presented for that exact action, and writes a receipt to the chain in both directions (denied and approved). Params: `action`, optional `params`, optional `approvalToken` (`{ request, nonce, timestamp, signature }`). Returns `{ decision, reason?, approvalNonce?, receiptSeq }`.
@@ -74,7 +76,7 @@ The manual JSON method above remains the fallback for Claude Code and any client
 
 - Node.js >= 18
 - Dependencies installed (`npm install`)
-- The `receipts/` and `keys/` directories will be created automatically on first use (both are gitignored)
+- The `receipts/` and `keys/` directories will be created automatically in the Lotor home on first use — inside `~/.lotor` (or wherever `LOTOR_HOME` points), not in this repo
 
 ## Running
 
