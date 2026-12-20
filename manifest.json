@@ -45,7 +45,7 @@
     },
     {
       "name": "sessions_since",
-      "description": "What happened while you were not looking. Summarises every session in the chain since a point in time, grouped by session, with what each ran and which files it touched. Call it before asserting something has not been built: concurrent sessions cannot see each other and the chain is the only place their work is visible. Idle sessions are counted, not listed. Gate decisions carry no session id and are reported unattributed. Params: since, excludeSessionId, includeQuiet, limit."
+      "description": "What happened while you were not looking. Summarises every session in the chain since a point in time, grouped by session, with what each ran and which files it touched. Call it before asserting something has not been built: concurrent sessions cannot see each other and the chain is the only place their work is visible. Idle sessions are counted, not listed. Gate decisions whose row states a session id are listed under that session; rows with no session id, including all written before 2026-09-07, are reported unattributed rather than guessed at. Params: since, excludeSessionId, includeQuiet, limit."
     },
     {
       "name": "sessions_live",

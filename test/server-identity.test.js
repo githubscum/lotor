@@ -91,4 +91,27 @@ describe('server identity', () => {
       }
     }
   });
+
+  test('manifest sessions_since text does not repeat the retired gate caveat', () => {
+    const src = readFileSync(path.join(root, 'src/mcp/server.js'), 'utf8');
+    const manifest = readJson('manifest.json');
+    const tool = manifest.tools.find((t) => t.name === 'sessions_since');
+    assert.ok(
+      tool,
+      "manifest.json has no tool named 'sessions_since'; the caveat under test cannot exist without it"
+    );
+    assert.ok(
+      !tool.description.includes('Gate decisions carry no session id'),
+      "manifest.json sessions_since still says 'Gate decisions carry no session id', which has been false since 2026-09-07: gate decisions with a session id are listed under that session."
+    );
+    const agreed = 'rows with no session id, including all written before 2026-09-07';
+    assert.ok(
+      tool.description.includes(agreed),
+      "manifest.json sessions_since is missing the corrected caveat sentence and no longer agrees with what the server serves."
+    );
+    assert.ok(
+      src.includes(agreed),
+      "src/mcp/server.js does not serve the corrected caveat sentence, so the manifest and the server disagree on what happens to gate decisions."
+    );
+  });
 });
