@@ -222,8 +222,14 @@ function inspectorHtml(s) {
   const gev = (s.gateEvents||[]).length ? s.gateEvents.map(g => {
     const label = g.kind==='gate' ? g.decision : g.kind;
     const detail = g.kind==='gate' ? (g.action + (g.reason? ' &middot; '+esc(g.reason):'')) : g.ruleId;
-    return '<div class="ge"><span class="s">#'+g.seq+'</span><span class="'+(g.kind==='gate'?g.decision:g.kind)+'">'+label+'</span><span>'+esc(detail)+'</span></div>';
-  }).join('') : '<div class="note">no gate events in window</div>';
+    const byTime = g.attribution==='time' ? ' <span class="note">by time</span>' : '';
+    return '<div class="ge"><span class="s">#'+g.seq+'</span><span class="'+(g.kind==='gate'?g.decision:g.kind)+'">'+label+'</span><span>'+esc(detail)+'</span>'+byTime+'</div>';
+  }).join('') : '<div class="note">no gate events</div>';
+  const gevNote = (s.gateEvents||[]).length
+    ? (s.gate.timeJoined > 0
+      ? '<div class="note">'+s.gate.timeJoined+' of these rows carry no session id and are placed here by timestamp, which is a guess.</div>'
+      : '<div class="note">Every row here names this session itself. The id is the hook\'s self-report.</div>')
+    : '';
   const sent = (s.sent||[]).length ? '<div class="sect"><h3>Outbound (self-attested)</h3><div class="files">'+
     s.sent.map(t=>'<div>'+esc(t)+'</div>').join('')+'</div></div>' : '';
 
@@ -236,8 +242,7 @@ function inspectorHtml(s) {
       kv('failures', s.failed||0)+kv('files touched', s.touchedCount)+
     '</div></div>'+
     '<div class="sect"><h3>Models (the ladder)</h3>'+modelRows+'</div>'+
-    '<div class="sect"><h3>Gate events in window <span class="note" style="text-transform:none">(time-attributed)</span></h3><div class="gevents">'+gev+'</div>'+
-      '<div class="note">Gate receipts carry no session id, so these are joined by timestamp, not recorded ownership.</div></div>'+
+    '<div class="sect"><h3>Gate events</h3><div class="gevents">'+gev+'</div>'+gevNote+'</div>'+
     '<div class="sect"><h3>Tool lineage ('+(s.ran?s.ran.length:0)+')</h3><div class="runline">'+runline+'</div></div>'+
     '<div class="sect"><h3>Files touched</h3><div class="files">'+files+'</div></div>'+
     sent+

@@ -3,8 +3,9 @@
 // Reads the Lotor receipt chain (LOTOR_HOME/receipts/chain.jsonl) and serves a
 // local view of the lineage: the chain as a spine, sessions as branches
 // expanding off it, each branch carrying what actually ran (model, per-model
-// cost, tool sequence, files touched, failures) and the gate events in its
-// window.
+// cost, tool sequence, files touched, failures) and its gate events. Gate
+// events written since 2026-09-07 carry the session id the hook passed and
+// are placed on that session's branch; only rows with no id are time-joined.
 //
 // Local-only, by design. The chain is Isaac's operational record and never
 // leaves the machine; this server binds to localhost and reads a local file.
@@ -56,6 +57,10 @@ function loadChain() {
   }
   return { entries, error: null };
 }
+
+// Same rule as src/views/since.js: absent, null, empty and non-string mean no
+// recorded owner.
+const ownerOf = p => (typeof p.sessionId === 'string' && p.sessionId !== '') ? p.sessionId : null;
 
 function newSession(id) {
   return {
@@ -281,15 +286,15 @@ function buildLineage() {
       if (e.timestamp < s.firstTs) s.firstTs = e.timestamp;
       sessions.set(p.session.id, s);
     } else if (p.type === 'gated-action') {
-      const g = { seq: e.seq, ts: e.timestamp, kind: 'gate', action: p.action ?? '?', decision: p.decision ?? '?', reason: p.reason ?? null };
+      const g = { seq: e.seq, ts: e.timestamp, kind: 'gate', action: p.action ?? '?', decision: p.decision ?? '?', reason: p.reason ?? null, owner: ownerOf(p) };
       gateEvents.push(g);
       if (p.decision === 'approved') stats.approved++;
       else if (p.decision === 'denied') stats.denied++;
     } else if (p.type === 'policy-warn') {
-      gateEvents.push({ seq: e.seq, ts: e.timestamp, kind: 'warn', ruleId: p.ruleId ?? '?' });
+      gateEvents.push({ seq: e.seq, ts: e.timestamp, kind: 'warn', ruleId: p.ruleId ?? '?', owner: ownerOf(p) });
       stats.warn++;
     } else if (p.type === 'egress-event') {
-      gateEvents.push({ seq: e.seq, ts: e.timestamp, kind: 'egress', ruleId: p.ruleId ?? '?' });
+      gateEvents.push({ seq: e.seq, ts: e.timestamp, kind: 'egress', ruleId: p.ruleId ?? '?', owner: null });
       stats.egress++;
     }
   }
@@ -301,25 +306,48 @@ function buildLineage() {
     return Object.assign(s, { startTs, endTs });
   });
 
-  // Attribute gate events to sessions by ACTIVE-AT-TIME. Gate receipts carry no
-  // session id (a documented Lotor limit), so this is a best-effort time join,
-  // labeled as such in the UI. A session becomes "active" at each of its
-  // session-open receipts (including resumes), so the owning session for a gate
-  // event is the one whose most-recent open precedes the event. This handles
-  // resumes and interleaving correctly, where a fixed [start,end] window does
-  // not: a session that closed and resumed has events after its close receipt,
-  // and those belong to it, not to whatever opened in between.
+  // Attribute gate events to sessions. Recorded id first: gate rows written
+  // since 2026-09-07 carry the session id the hook passed, and go to that
+  // session under attribution 'recorded'. The id is the hook's self-report
+  // (KNOWN-LIMITS 1) -- a record of what the hook said, not a proof -- but it
+  // is the hook's own word about its own act, which beats a timestamp guess.
+  // Only rows with no recorded id fall back to the ACTIVE-AT-TIME time join,
+  // marked attribution 'time' and labeled as a guess in the UI. A session
+  // becomes "active" at each of its session-open receipts (including resumes),
+  // so the owning session for a time-joined event is the one whose most-recent
+  // open precedes the event. This handles resumes and interleaving correctly,
+  // where a fixed [start,end] window does not: a session that closed and
+  // resumed has events after its close receipt, and those belong to it, not to
+  // whatever opened in between.
   const openMarks = [];
   for (const s of list) for (const o of s.opens) openMarks.push({ ts: o.ts, id: s.id });
   openMarks.sort((a, b) => a.ts - b.ts);
   const byId = new Map(list.map(s => [s.id, s]));
   const unattributed = [];
   for (const g of gateEvents) {
+    if (g.owner) {
+      let s = byId.get(g.owner);
+      if (!s) {
+        // A recorded owner with no open and no close on the chain: still
+        // listed, so the attribution is not lost. Windowed at its first gate
+        // event, the only timestamp the record gives it.
+        s = newSession(g.owner);
+        s.startTs = g.ts;
+        s.endTs = g.ts;
+        list.push(s);
+        byId.set(g.owner, s);
+      }
+      g.attribution = 'recorded';
+      s.gateEvents.push(g);
+      continue;
+    }
     let id = null;
     for (const m of openMarks) { if (m.ts <= g.ts) id = m.id; else break; }
     const s = id ? byId.get(id) : null;
-    if (s) s.gateEvents.push(g);
-    else unattributed.push(g);
+    // A label is a placement claim: an event the time join places on NO session
+    // is not 'time'-attributed, it is unattributed.
+    if (s) { g.attribution = 'time'; s.gateEvents.push(g); }
+    else { g.attribution = null; unattributed.push(g); }
   }
 
   // Shape sessions for the wire. "active" = did real work (has a close, ran
@@ -333,6 +361,7 @@ function buildLineage() {
     const approved = ge.filter(g => g.kind === 'gate' && g.decision === 'approved').length;
     const denied = ge.filter(g => g.kind === 'gate' && g.decision === 'denied').length;
     const warns = ge.filter(g => g.kind === 'warn' || g.kind === 'egress').length;
+    const timeJoined = ge.filter(g => g.attribution === 'time').length;
     shaped.push({
       id: s.id,
       shortId: s.id.slice(0, 8),
@@ -349,7 +378,7 @@ function buildLineage() {
       ran: s.close?.ran ?? [],
       failed: s.close?.failed ?? 0,
       sent: s.close?.sent ?? [],
-      gate: { approved, denied, warns },
+      gate: { approved, denied, warns, timeJoined },
       gateEvents: ge.sort((a, b) => a.ts - b.ts),
       hasClose: !!s.close
     });
@@ -360,6 +389,7 @@ function buildLineage() {
   stats.sessionsActive = shaped.length;
   stats.sessionsQuiet = quiet;
   stats.unattributedGateEvents = unattributed.length;
+  stats.timeJoinedGateEvents = gateEvents.filter(g => g.attribution === 'time').length;
 
   return { error: null, stats, sessions: shaped, generatedAt: new Date().toISOString() };
 }
@@ -878,6 +908,7 @@ function buildEvents(q) {
     if (kind === 'session-open') { label = 'session open'; sessionId = p.sessionId; detail = [p.source, p.cwd].filter(Boolean).join(' · '); }
     else if (kind === 'session-close') { sessionId = p.session.id; label = 'session close'; detail = [p.session.model, (p.counts?.toolCalls ?? '?') + ' tools', (p.touched?.length ?? 0) + ' files'].filter(Boolean).join(' · '); }
     else if (GATE_KINDS.has(kind)) {
+      sessionId = ownerOf(p); // recorded owner where the row carries one, null otherwise
       label = kind + ': ' + (p.action || '?'); detail = p.reason || '';
       // The deterministic decision path: every fact the gate used, in the
       // order it used them. Enriched receipts (2026-08-15 onward) carry
@@ -892,7 +923,13 @@ function buildEvents(q) {
         reason: p.reason || null
       };
     }
-    else if (kind === 'warn' || kind === 'egress') { label = kind + ': ' + (p.ruleId || '?'); detail = p.tool ? String(p.tool) : ''; path = { decision: kind, ruleId: p.ruleId ?? null, heldMs: null, paramsDigest: p.paramsDigest ?? null, nonce: null, reason: null }; }
+    else if (kind === 'warn' || kind === 'egress') {
+      label = kind + ': ' + (p.ruleId || '?'); detail = p.tool ? String(p.tool) : '';
+      // A warn row carries the recorded owner where it has one. Egress never
+      // carries an id; one present on the payload is not read as an owner.
+      if (kind === 'warn') sessionId = ownerOf(p);
+      path = { decision: kind, ruleId: p.ruleId ?? null, heldMs: null, paramsDigest: p.paramsDigest ?? null, nonce: null, reason: null };
+    }
     return { seq: e.seq, ts: e.timestamp, kind, label, detail, sessionId, shortSession: sessionId ? sessionId.slice(0, 8) : null, path };
   });
   const counts = {};
