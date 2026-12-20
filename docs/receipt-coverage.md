@@ -388,11 +388,13 @@ stderr, not a row.
   apply rather than zeroing it**, so a gate denial and an idle session are
   distinguishable. Both naming conventions are read; `ledger-head` rows are
   reported with no session id.
-- `src/views/since.js`, behind `sessions_since`, groups by session but still
-  lists every `gated-action`, `policy-warn` and `egress-event` row as
-  unattributed and prints the caveat that gate decisions carry no session
-  id. That caveat is false for rows since 2026-09-07; KNOWN-LIMITS 74 names
-  it as open.
+- `src/views/since.js`, behind `sessions_since`, groups by session, and it
+  lists a `gated-action` or `policy-warn` row under the session its own
+  `sessionId` names. Rows with no such id, and every `egress-event` row, stay
+  unattributed and are not guessed at by time.
+- `tower/lineage-server.mjs` (`buildLineage`, behind `/api/lineage`) reads the
+  same recorded id first; rows with no id are still joined by time and marked
+  `attribution: 'time'`.
 - `autograph.js` attributes signatures by charter window, with digest
   candidate matching computed beside it, because full per-signature
   attribution is not derivable from the gate row alone.
