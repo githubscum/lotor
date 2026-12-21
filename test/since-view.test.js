@@ -291,3 +291,93 @@ test('the action tally counts names that collide with Object members', () => {
   assert.ok(out.includes('denied      1  (constructor x1)'),
     'the unattributed tally counts the name too');
 });
+
+// --- Reopened: a close receipt is not necessarily the end (KNOWN-LIMITS 5) ---
+//
+// SessionEnd can fire more than once per session. A session can close, be
+// resumed, and still be running; the view that shows it as simply closed makes
+// a reader conclude it finished. All rows here are synthetic.
+
+test('an open after a close marks the session reopened, close and first open keep their timestamps', () => {
+  // (a) `reopened` is the second open's timestamp, `closed` is still the
+  // close's, `opened` is still the first open's; the render prints exactly one
+  // reopened line.
+  const entries = [
+    at(1000, { type: 'session-open', sessionId: 'A' }, 1),
+    at(1100, { session: { id: 'A' }, counts: { toolCalls: 3, turns: 2 }, touched: [] }, 2),
+    at(1200, { type: 'session-open', sessionId: 'A' }, 3)
+  ];
+  const r = sinceReport(entries);
+  assert.equal(r.sessions[0].closed, 1100);
+  assert.equal(r.sessions[0].reopened, 1200);
+  assert.equal(r.sessions[0].opened, 1000);
+
+  const out = renderSince(r);
+  assert.equal((out.match(/^    reopened /gm) || []).length, 1,
+    'exactly one reopened line prints');
+  assert.match(out, /reopened    .*no close receipt since/);
+});
+
+test('a close after a reopen clears the reopened marker again', () => {
+  // (b) open, close, open, close: the second close is the latest close, so the
+  // session is simply closed and reads as finished.
+  const entries = [
+    at(1000, { type: 'session-open', sessionId: 'A' }, 1),
+    at(1100, { session: { id: 'A' }, counts: { toolCalls: 3, turns: 2 }, touched: [] }, 2),
+    at(1200, { type: 'session-open', sessionId: 'A' }, 3),
+    at(1300, { session: { id: 'A' }, counts: { toolCalls: 3, turns: 2 }, touched: [] }, 4)
+  ];
+  const r = sinceReport(entries);
+  assert.equal(r.sessions.length, 1, 'the session is listed');
+  assert.equal(r.sessions[0].closed, 1300, 'closed is the second close');
+  assert.equal(r.sessions[0].reopened, null);
+
+  const out = renderSince(r);
+  assert.ok(!/^    reopened /m.test(out), 'no reopened line prints');
+});
+
+test('a second open with no close anywhere leaves reopened null', () => {
+  // (c) open, open, no close (compaction): the session is listed because its
+  // attributed denial is evidence of work, but there is no close receipt for a
+  // later open to fall after, and the render keeps its existing marker.
+  const entries = [
+    at(1000, { type: 'session-open', sessionId: 'A' }, 1),
+    at(1100, { type: 'session-open', sessionId: 'A' }, 2),
+    at(1200, { type: 'gated-action', decision: 'denied', action: 'Bash', reason: 'no token', sessionId: 'A' }, 3)
+  ];
+  const r = sinceReport(entries);
+  assert.equal(r.sessions.length, 1, 'the denial lists the session');
+  assert.equal(r.sessions[0].closed, null);
+  assert.equal(r.sessions[0].reopened, null);
+
+  const out = renderSince(r);
+  assert.match(out, /\(no close receipt\)/);
+  assert.ok(!/^    reopened /m.test(out), 'no reopened line prints');
+});
+
+test('two opens before the only close leave reopened null', () => {
+  // (d) open, open, close: both opens precede the close, so no open falls
+  // after a close and nothing was reopened.
+  const entries = [
+    at(1000, { type: 'session-open', sessionId: 'A' }, 1),
+    at(1100, { type: 'session-open', sessionId: 'A' }, 2),
+    at(1200, { session: { id: 'A' }, counts: { toolCalls: 3, turns: 2 }, touched: [] }, 3)
+  ];
+  const r = sinceReport(entries);
+  assert.equal(r.sessions.length, 1, 'the session is listed');
+  assert.equal(r.sessions[0].reopened, null);
+});
+
+test('after a reopen, the latest open is the reopened timestamp', () => {
+  // (e) open, close, open, open: `reopened` is the LAST open's timestamp, not
+  // the first one after the close.
+  const entries = [
+    at(1000, { type: 'session-open', sessionId: 'A' }, 1),
+    at(1100, { session: { id: 'A' }, counts: { toolCalls: 3, turns: 2 }, touched: [] }, 2),
+    at(1200, { type: 'session-open', sessionId: 'A' }, 3),
+    at(1300, { type: 'session-open', sessionId: 'A' }, 4)
+  ];
+  const r = sinceReport(entries);
+  assert.equal(r.sessions.length, 1, 'the session is listed');
+  assert.equal(r.sessions[0].reopened, 1300);
+});
