@@ -1,7 +1,7 @@
 <!-- known-limits:pin v1
- This file describes commit cbb8cdac8b61f4844c1a45380c3d7be472707c1d
+ This file describes commit 7252e51c0e25c88d300e3e031030e506ae9e38d1
  stamped 2026-12-21
- subject: since view: refuse a window start it cannot read instead of reporting the whole chain
+ subject: since view: hold a window start to ISO 8601 instead of what Date.parse guesses
  body-sha256: 942161f1466d3d87695e665f6598e7b4a47d0020a9e605790947a7ef300bb175
  Re-stamp after updating this log: npm run limits-pin -- --stamp
  Divergent checkout? See: npm run limits-pin -- --check
