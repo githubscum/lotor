@@ -88,6 +88,10 @@ export function sinceReport(entries, opts = {}) {
       sessions.set(id, {
         sessionId: id,
         opened: null, closed: null,
+        // reopened: timestamp of the latest open recorded after the latest
+        // close receipt in the window; null when there is no close, or none
+        // after it.
+        reopened: null,
         source: null, cwd: null, model: null,
         turns: null, toolCalls: null, failures: null, touchedCount: null,
         // touchedRefused (limit 76, closed 2026-10-19): touched items whose
@@ -135,6 +139,10 @@ export function sinceReport(entries, opts = {}) {
           s.source = p.source ?? null;
           s.cwd = p.cwd ?? null;
         }
+        // An open after a close receipt means the session was resumed (the
+        // close is no longer its last event — KNOWN-LIMITS 5). Rows arrive in
+        // chain order, oldest first.
+        if (s.closed !== null) s.reopened = e.timestamp;
         break;
       }
 
@@ -143,6 +151,7 @@ export function sinceReport(entries, opts = {}) {
         if (!id) { otherRows++; break; }
         const s = ensure(id);
         s.closed = e.timestamp;
+        s.reopened = null;
         s.receiptSeq = e.seq;
         s.model = p.session?.model ?? s.model;
         const c = p.counts || {};
@@ -343,6 +352,9 @@ export function renderSince(report) {
       L.push(`  ${s.sessionId}${live}`);
       L.push(`    opened      ${stamp(s.opened)}`);
       L.push(`    closed      ${stamp(s.closed)}`);
+      if (s.reopened !== null) {
+        L.push(`    reopened    ${stamp(s.reopened)}  (no close receipt since; the counts below stop at the close above)`);
+      }
       if (s.model) L.push(`    model       ${s.model}`);
       if (s.cwd) L.push(`    cwd         ${s.cwd}`);
       const bits = [];

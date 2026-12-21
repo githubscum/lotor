@@ -1,8 +1,8 @@
 <!-- known-limits:pin v1
- This file describes commit 24facb3f7f57dc0740cbf89c4c79eb5a8d74c870
- stamped 2026-11-15
- subject: Merge branch 'pr98' into integrate
- body-sha256: 942161f1466d3d87695e665f6598e7b4a47d0020a9e605790947a7ef300bb175
+ This file describes commit 8fe1af5249e42bec643c1bef2fd238c2f946cca4
+ stamped 2026-12-21
+ subject: since view: say when a closed session was opened again
+ body-sha256: 23a1a75c9936230189918fb05c1278a8008d99bc9ef709832522557e47547aae
  Re-stamp after updating this log: npm run limits-pin -- --stamp
  Divergent checkout? See: npm run limits-pin -- --check
 known-limits:pin end -->
@@ -3099,7 +3099,7 @@ rows that carry an id, and keep listing the pre-2026-09-07 rows unattributed.
 makes the same stale claim. Both are non-core and are left for their own change
 so this one stays reviewable.
 
-**Amended 2026-11-05.** `docs/receipt-coverage.md` no longer makes the stale claim named above; that half is closed. `src/views/since.js` still prints it, and that half stays open.
+**Amended 2026-11-05.** `docs/receipt-coverage.md` no longer makes the stale claim named above; that half is closed. `src/views/since.js` still prints it, and that half stays open. **Corrected 2026-12-21:** the `since.js` half is closed too, by the `lotor-lane/since-attribute` amendment above; the previous sentence was written before the two changes met on main.
 
 ## 75. One edited file was listed twice in `touched`, once absolute and once relative
 
