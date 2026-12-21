@@ -1,7 +1,7 @@
 <!-- known-limits:pin v1
- This file describes commit 24facb3f7f57dc0740cbf89c4c79eb5a8d74c870
- stamped 2026-11-15
- subject: Merge branch 'pr98' into integrate
+ This file describes commit c0757fc4245a424e8c0f7d71db1f8575199fdf8a
+ stamped 2026-12-21
+ subject: morning-after: a reopened session is not closed cleanly, and a missing key is not a broken chain
  body-sha256: 942161f1466d3d87695e665f6598e7b4a47d0020a9e605790947a7ef300bb175
  Re-stamp after updating this log: npm run limits-pin -- --stamp
  Divergent checkout? See: npm run limits-pin -- --check
