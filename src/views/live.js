@@ -32,14 +32,30 @@ import fs from 'node:fs';
 import { loadChain } from '../store/index.js';
 import { parseSession } from '../parser/index.js';
 
-/** Sessions that have a close receipt are done; everything else may be live. */
-function closedSessionIds(entries) {
-  const closed = new Set();
+/**
+ * The last close receipt per session, keyed by id. A close is not always the
+ * end: SessionEnd fires more than once per session (KNOWN-LIMITS 5). A session
+ * can close, be resumed, and keep working, so the open and close of one
+ * session interleave and we need the latest of each, not just the presence of
+ * the other.
+ */
+function lastCloseBySession(entries) {
+  const closes = new Map();
   for (const e of entries) {
     const id = e.payload?.session?.id;
-    if (id) closed.add(id);
+    if (!id) continue;
+    const prev = closes.get(id);
+    const at = prev ? Math.max(prev.at, e.timestamp) : e.timestamp;
+    // Each receipt re-parses the whole transcript (src/ingest), so counts are
+    // cumulative across subsessions of one session (see src/views/since.js).
+    // Keep the largest.
+    const transcriptEntries = Math.max(
+      prev ? prev.transcriptEntries : 0,
+      e.payload?.counts?.transcriptEntries || 0
+    );
+    closes.set(id, { at, transcriptEntries });
   }
-  return closed;
+  return closes;
 }
 
 /** The most recent open per session, since a session can re-open on compaction. */
@@ -82,7 +98,7 @@ export function liveReport(baseDir, opts = {}) {
   let entries = [];
   try { entries = loadChain(baseDir); } catch { entries = []; }
 
-  const closed = closedSessionIds(entries);
+  const closes = lastCloseBySession(entries);
   const opens = opensBySession(entries);
 
   const sessions = [];
@@ -90,7 +106,11 @@ export function liveReport(baseDir, opts = {}) {
   let agedOut = 0;
 
   for (const o of opens.values()) {
-    if (closed.has(o.sessionId)) continue;               // already has a receipt
+    const close = closes.get(o.sessionId);
+    // A close that has not been followed by a newer open is the end of the
+    // session; it belongs to sessions_since. A close beaten by a later open is
+    // a resume: live again.
+    if (close && !(o.at > close.at)) continue;
     if (opts.excludeSessionId === o.sessionId) continue;
     if (o.at < horizon) { agedOut++; continue; }         // old, transcript long gone
     if (!o.transcriptPath) { unreadable.push({ ...o, why: 'no transcriptPath recorded' }); continue; }
@@ -110,6 +130,12 @@ export function liveReport(baseDir, opts = {}) {
       unreadable.push({ ...o, why: `parse failed: ${e.message}` });
       continue;
     }
+
+    // Reopened, but nothing new since the last receipt: the same growth
+    // marker (largest parsed transcriptEntries) the no-change guard in
+    // ingestSession compares, so this hides only what no receipt would
+    // record either.
+    if (close && (parsed?.counts?.transcriptEntries ?? 0) <= close.transcriptEntries) continue;
 
     const counts = parsed?.counts || {};
     const touched = Array.isArray(parsed?.touched) ? parsed.touched : [];
@@ -136,7 +162,9 @@ export function liveReport(baseDir, opts = {}) {
       refusedPaths: touched
         .filter(t => typeof t === 'object' && t?.outcome === 'error' && t.path)
         .map(t => t.path),
-      transcriptBytes: stat.size
+      transcriptBytes: stat.size,
+      resumedAfterClose: Boolean(close),
+      lastCloseAt: close ? close.at : null
     });
   }
 
@@ -149,7 +177,7 @@ export function liveReport(baseDir, opts = {}) {
     agedOut,
     caveats: [
       'AWARENESS, NOT EVIDENCE. These readings come from live transcripts, not from the chain. They are unsigned, they are not receipts, and they change as the sessions run.',
-      'A session appears here only until it writes its close receipt. After that it is in the chain and belongs to sessions_since.',
+      'A session appears here until it writes its close receipt, and again if it is reopened and does new work. Counts for a reopened session cover its whole transcript, including work already receipted.',
       'Absence means no open receipt, no transcript, or no work yet. It does not mean no session is running.'
     ]
   };
@@ -179,6 +207,9 @@ export function renderLive(r) {
       ? `${s.touchedCount} files (${refusedPaths.length} refused)`
       : `${s.touchedCount} files`;
     L.push(`    work        ${s.toolCalls ?? 0} tool calls, ${files}, last active ${clock(s.lastActivity)}`);
+    if (s.resumedAfterClose) {
+      L.push(`    resumed     closed ${clock(s.lastCloseAt)}, then reopened; counts include receipted work`);
+    }
     if (s.touched.length) {
       const mark = t => (refusedPaths.includes(t) ? `${t} (refused)` : t);
       L.push(`    touched     ${mark(s.touched[0])}`);
@@ -195,7 +226,7 @@ export function renderLive(r) {
     quiet.push(`${r.unreadable.length} opened today with no transcript to read`);
   }
   if (r.agedOut) {
-    quiet.push(`${r.agedOut} older, never closed, transcripts long gone`);
+    quiet.push(`${r.agedOut} older, no close since their last open, transcripts long gone`);
   }
   if (quiet.length) {
     L.push(`  not shown: ${quiet.join('; ')}. Expected, not a gap.`);

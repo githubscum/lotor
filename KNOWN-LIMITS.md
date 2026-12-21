@@ -1,7 +1,7 @@
 <!-- known-limits:pin v1
- This file describes commit 24facb3f7f57dc0740cbf89c4c79eb5a8d74c870
- stamped 2026-11-15
- subject: Merge branch 'pr98' into integrate
+ This file describes commit 1487c12564f1ccfd7bb524c3b49592e0be599801
+ stamped 2026-12-21
+ subject: live view: show a session that was closed, reopened and is working again
  body-sha256: 942161f1466d3d87695e665f6598e7b4a47d0020a9e605790947a7ef300bb175
  Re-stamp after updating this log: npm run limits-pin -- --stamp
  Divergent checkout? See: npm run limits-pin -- --check

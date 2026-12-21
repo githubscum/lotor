@@ -504,7 +504,7 @@ function createMcpServer() {
         },
         {
           name: 'sessions_live',
-          description: 'What the other windows are doing RIGHT NOW. Reads the live transcripts of sessions that have opened but not yet written a close receipt, so it sees work in progress that the chain cannot: a receipt is only written when a session ends. Use this when you are working in more than one window, before editing a shared file, and before `git add -A` in a repo another session may be using. Reports per session: model, working directory, tool calls, files touched, and how long since it last did anything. AWARENESS, NOT EVIDENCE: these readings are unsigned, are not receipts, are not in the chain, and change as the sessions run. Absence means no open receipt, no transcript, or no work yet, and never that no session is running.',
+          description: 'What the other windows are doing RIGHT NOW. Reads the live transcripts of sessions that have opened but not yet written a close receipt, or were reopened after one and have done new work, so it sees work in progress that the chain cannot: a receipt is only written when a session ends. Use this when you are working in more than one window, before editing a shared file, and before `git add -A` in a repo another session may be using. Reports per session: model, working directory, tool calls, files touched, and how long since it last did anything. AWARENESS, NOT EVIDENCE: these readings are unsigned, are not receipts, are not in the chain, and change as the sessions run. Absence means no open receipt, no transcript, or no work yet, and never that no session is running.',
           inputSchema: {
             type: 'object',
             properties: {
