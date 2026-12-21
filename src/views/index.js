@@ -102,20 +102,42 @@ function countEgressEvents(entries) {
 }
 
 /**
- * Find sessions that were opened and never closed.
+ * Find sessions whose latest recorded event is an open with no close after it.
  *
  * A `session-open` receipt is written by the SessionStart hook; a session
  * receipt (payload carrying `session`) is written by SessionEnd. A session id
- * with the former and not the latter did not end cleanly: force-kill, crash,
- * OOM, power loss. That gap is the evidence KNOWN-LIMITS 14 was written about,
- * and it only means anything if something reads it, which is this.
+ * with an open and no close receipt at all is still running, or did not end
+ * cleanly: force-kill, crash, OOM, power loss. That gap is the evidence
+ * KNOWN-LIMITS 14 was written about, and it only means anything if something
+ * reads it, which is this.
+ *
+ * SessionEnd can fire more than once per session: a session that closed, was
+ * resumed (`--resume`, a clear, compaction) and then died carries a close
+ * receipt AND a later `session-open`. Counting it as cleanly closed hides the
+ * very gap this views exists to show, so the walk below tracks, per id, the
+ * LATEST of its events:
+ *
+ *  - an open that lands on an id currently holding a close marks the id
+ *    reopened. The FIRST such open after the close is kept; later opens with
+ *    no close between them are compaction or clear re-fires of the same
+ *    resume. A later close clears the reopened mark again.
+ *  - a close always marks the id closed-latest.
  *
  * @param {Array} entries - Chain entries
- * @returns {Object} { opened, closed, unclosed: Array<{sessionId, source, timestamp}> }
+ * @returns {Object} {
+ *   opened,   // distinct opened session ids (unchanged)
+ *   closed,   // distinct closed ids MINUS the reopened ones (latest event a close)
+ *   unclosed, // Array<{sessionId, source, cwd, timestamp, seq, mode}> — opened
+ *             // and NEVER closed (no close receipt at all; earliest open's info)
+ *   reopened  // Array<{sessionId, source, cwd, timestamp, seq, mode}> — latest
+ *             // close followed by an open; the reopening open's info
+ * }
  */
 function findUnclosedSessions(entries) {
-  const opens = new Map();
-  const closed = new Set();
+  const opens = new Map();      // id -> earliest open info (feeds `unclosed`)
+  const everClosed = new Set(); // ids with a close receipt at all (feeds `unclosed` test)
+  const lastKind = new Map();   // id -> 'open' | 'close' (latest event seen)
+  const reopens = new Map();    // id -> reopen info (cleared by a later close)
 
   for (const entry of entries) {
     const payload = entry.payload;
@@ -132,17 +154,40 @@ function findUnclosedSessions(entries) {
           mode: payload.policy?.mode || null
         });
       }
+      const row = {
+        sessionId: id,
+        source: payload.source,
+        cwd: payload.cwd,
+        timestamp: payload.timestamp,
+        seq: entry.seq,
+        mode: payload.policy?.mode || null
+      };
+      if (lastKind.get(id) === 'close' && !reopens.has(id)) {
+        // First open after the latest close. Later opens with no close
+        // between them are compaction or clear re-fires; keep the first.
+        reopens.set(id, row);
+      }
+      lastKind.set(id, 'open');
     } else if (payload?.session?.id) {
-      closed.add(payload.session.id);
+      const id = payload.session.id;
+      everClosed.add(id);
+      reopens.delete(id);
+      lastKind.set(id, 'close');
     }
   }
 
   const unclosed = [];
   for (const [id, info] of opens) {
-    if (!closed.has(id)) unclosed.push(info);
+    if (!everClosed.has(id)) unclosed.push(info);
+  }
+  const reopened = [...reopens.values()];
+
+  let closedCount = 0;
+  for (const kind of lastKind.values()) {
+    if (kind === 'close') closedCount++;
   }
 
-  return { opened: opens.size, closed: closed.size, unclosed };
+  return { opened: opens.size, closed: closedCount, unclosed, reopened };
 }
 
 /**
@@ -333,10 +378,20 @@ function renderMorningAfter(entries, baseDir = '.') {
       const modeNote = s.mode ? `, mode ${s.mode}` : '';
       lines.push(`    ! ${s.sessionId || 'unknown id'} opened ${ts} (${s.source || 'unknown source'}${modeNote})`);
     }
-    lines.push('    A session opened and never closed did not end cleanly.');
+    lines.push('    A session opened and never closed is still running, or did not end cleanly.');
     lines.push('    Its activity after the last captured tool call is unknown.');
   } else {
     lines.push('  Unclosed:            0');
+  }
+  if (openness.reopened.length > 0) {
+    lines.push(`  Reopened, no close since:  ${openness.reopened.length}`);
+    for (const s of openness.reopened.slice(-5)) {
+      const ts = s.timestamp ? new Date(s.timestamp).toISOString() : 'unknown time';
+      const modeNote = s.mode ? `, mode ${s.mode}` : '';
+      lines.push(`    ! ${s.sessionId || 'unknown id'} reopened ${ts} (${s.source || 'unknown source'}${modeNote})`);
+    }
+    lines.push('    A close receipt exists, and the session was opened again after it. It may be');
+    lines.push('    running, may have ended with nothing new to record, or may have died.');
   }
   if (openness.opened === 0) {
     lines.push('  Note: no session-open receipts. If the SessionStart hook is not');
@@ -410,29 +465,50 @@ function renderMorningAfter(entries, baseDir = '.') {
   lines.push('CHAIN INTEGRITY');
   lines.push('─'.repeat(60));
 
-  // Get public key for verification
-  let verifyResult = { ok: false, reason: 'no public key available' };
+  // Get public key for verification. Three outcomes, kept separate:
+  //   1. key loaded, verifyChain ok            -> Chain intact (below)
+  //   2. key loaded, verifyChain not ok/throws -> Chain BROKEN, with reason
+  //   3. key missing, or reading/parsing it throws -> Not verified. Nothing was
+  //      checked in that case; printing BROKEN there is a false accusation.
+  // The key-loading try/catch is separate from the verifyChain call so a
+  // verifier error is never reported as a key problem.
+  let verifyResult = null;
+  let keyProblem = null; // { reason } when the key itself is unusable
   try {
     const keysDir = path.join(baseDir, 'keys');
     const pubKeyFile = path.join(keysDir, 'chain.pub');
     if (fs.existsSync(pubKeyFile)) {
       const publicKeyPem = fs.readFileSync(pubKeyFile, 'utf-8');
-      const publicKey = crypto.createPublicKey(publicKeyPem);
-      verifyResult = verifyChain(entries, publicKey);
+      try {
+        const publicKey = crypto.createPublicKey(publicKeyPem);
+        try {
+          verifyResult = verifyChain(entries, publicKey);
+        } catch (e) {
+          verifyResult = { ok: false, reason: e.message };
+        }
+      } catch (e) {
+        keyProblem = { reason: e.message };
+      }
+    } else {
+      keyProblem = { reason: 'no public key available' };
     }
   } catch (e) {
-    verifyResult = { ok: false, reason: e.message };
+    keyProblem = { reason: e.message };
   }
 
-  if (verifyResult.ok) {
+  if (verifyResult && verifyResult.ok) {
     lines.push('  Status: ✓ Chain intact');
     lines.push(`  All ${entries.length} entries verified`);
-  } else {
+  } else if (verifyResult) {
     lines.push('  Status: ✗ Chain BROKEN');
     lines.push(`  Reason: ${verifyResult.reason}`);
     if (verifyResult.brokenAt !== undefined) {
       lines.push(`  Broken at entry: ${verifyResult.brokenAt}`);
     }
+  } else {
+    lines.push('  Status: ? Not verified');
+    lines.push(`  Reason: ${keyProblem ? keyProblem.reason : 'no public key available'}`);
+    lines.push('  Nothing was checked. This is not a finding that the chain is broken.');
   }
   lines.push('');
   lines.push('═'.repeat(60));
