@@ -49,7 +49,7 @@
     },
     {
       "name": "sessions_live",
-      "description": "What the other windows are doing right now. Reads live transcripts of sessions that have opened but not yet written a close receipt, so it sees work the chain cannot: a receipt is only written when a session ends. Use it before editing a shared file, and before git add -A in a repo another session may be using. Awareness, not evidence: unsigned, not in the chain, changing as you read. Params: excludeSessionId, staleAfterMinutes, withinHours."
+      "description": "What the other windows are doing right now. Reads live transcripts of sessions that have opened but not yet written a close receipt, or were reopened after one and have done new work, so it sees work the chain cannot: a receipt is only written when a session ends. Use it before editing a shared file, and before git add -A in a repo another session may be using. Awareness, not evidence: unsigned, not in the chain, changing as you read. Params: excludeSessionId, staleAfterMinutes, withinHours."
     },
     {
       "name": "verify_chain",
