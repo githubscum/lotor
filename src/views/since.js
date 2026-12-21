@@ -48,22 +48,80 @@ export function typeOf(payload) {
 const ownerOf = p => (typeof p.sessionId === 'string' && p.sessionId !== '') ? p.sessionId : null;
 
 /**
+ * Build the one-line message for a rejected `since` value. Shows the value
+ * back (JSON.stringify first, so strings show quoted; String(value) when that
+ * returns nothing usable — the `null` it returns for NaN and Infinity — or
+ * throws, e.g. BigInt or a circular object), cut to 80 characters so a huge
+ * argument is not echoed in full.
+ */
+function cannotReadSince(value) {
+  let shown;
+  try { shown = JSON.stringify(value); } catch { shown = undefined; }
+  if (typeof shown !== 'string' || shown === 'null') shown = String(value);
+  if (shown.length > 80) shown = shown.slice(0, 80);
+  return 'cannot read since value ' + shown +
+    ': use an ISO timestamp such as 2026-12-20T16:00:00Z, milliseconds as a number, ' +
+    'or { seq }. Nothing was reported, because falling back would report the whole chain.';
+}
+
+/**
+ * The only string spelling `since` accepts: year, year-month, date, or date
+ * and time (T or a space, optional seconds, optional zone). Strings are held
+ * to this grammar BEFORE `Date.parse` sees them, because `Date.parse` guesses
+ * at free text rather than refusing it: "last 4" reads as April 2001, "12" as
+ * December 2001, "item 2026" as January 2026. Each guess is a window start
+ * nobody asked for, and a too-early start reports nearly the whole chain in
+ * place of the window that was asked for. Rejecting a shape is cheap; trusting
+ * a guess is not.
+ */
+const ISO_SINCE = /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?)?)?$/;
+
+/**
  * Resolve a `since` argument into a millisecond timestamp.
- * Accepts: ms number, ISO string, or `{ seq }` to start after a chain sequence.
- * Returns null for "from the beginning", which is a legitimate ask.
+ * Accepts: ms number (finite), an ISO 8601 string (year, year-month, date, or
+ * date and time -- T or a space, zone optional), or `{ seq }` naming a chain
+ * row. Returns null for "from the beginning", which is a legitimate ask.
+ *
+ * An unreadable value throws a RangeError instead of returning null. It used
+ * to return null, and null means "from the beginning", so a value nobody could
+ * read silently reported the whole chain in place of the window that was asked
+ * for. Throwing reports nothing and says so: the caller learns the value was
+ * rejected, not that every session since forever is the answer.
+ *
+ * Strings are held to ISO 8601 before `Date.parse` runs: `Date.parse` alone is
+ * not enough because it guesses at free text ("last 4" as April 2001) instead
+ * of refusing it, and every guess is a window start nobody asked for.
  */
 export function resolveSince(since, entries) {
   if (since === undefined || since === null) return null;
-  if (typeof since === 'number') return since;
+  if (typeof since === 'number') {
+    if (!Number.isFinite(since)) throw new RangeError(cannotReadSince(since));
+    return since;
+  }
   if (typeof since === 'string') {
-    const parsed = Date.parse(since);
-    return Number.isNaN(parsed) ? null : parsed;
+    const trimmed = since.trim();
+    if (!ISO_SINCE.test(trimmed)) throw new RangeError(cannotReadSince(since));
+    // A structurally valid date can still name a day its month does not have
+    // ("2026-02-31"), which `Date.parse` quietly rolls over to 3 March. Round
+    // the parts through UTC and refuse the rollover in place.
+    const [, year, month, day] = trimmed.match(ISO_SINCE);
+    if (day !== undefined &&
+        new Date(Date.UTC(Number(year), Number(month) - 1, Number(day))).getUTCDate() !== Number(day)) {
+      throw new RangeError(cannotReadSince(since));
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isNaN(parsed)) throw new RangeError(cannotReadSince(since));
+    return parsed;
   }
-  if (typeof since === 'object' && typeof since.seq === 'number') {
+  if (typeof since === 'object' && !Array.isArray(since) && typeof since.seq === 'number') {
     const row = entries.find(e => e.seq === since.seq);
-    return row ? row.timestamp : null;
+    if (row) return row.timestamp;
+    throw new RangeError(
+      `no chain row has seq ${since.seq}, so there is no window start to use. ` +
+      'Nothing was reported, because falling back would report the whole chain.'
+    );
   }
-  return null;
+  throw new RangeError(cannotReadSince(since));
 }
 
 /**
