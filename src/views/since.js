@@ -65,15 +65,32 @@ function cannotReadSince(value) {
 }
 
 /**
+ * The only string spelling `since` accepts: year, year-month, date, or date
+ * and time (T or a space, optional seconds, optional zone). Strings are held
+ * to this grammar BEFORE `Date.parse` sees them, because `Date.parse` guesses
+ * at free text rather than refusing it: "last 4" reads as April 2001, "12" as
+ * December 2001, "item 2026" as January 2026. Each guess is a window start
+ * nobody asked for, and a too-early start reports nearly the whole chain in
+ * place of the window that was asked for. Rejecting a shape is cheap; trusting
+ * a guess is not.
+ */
+const ISO_SINCE = /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?)?)?$/;
+
+/**
  * Resolve a `since` argument into a millisecond timestamp.
- * Accepts: ms number (finite), ISO string, or `{ seq }` naming a chain row.
- * Returns null for "from the beginning", which is a legitimate ask.
+ * Accepts: ms number (finite), an ISO 8601 string (year, year-month, date, or
+ * date and time -- T or a space, zone optional), or `{ seq }` naming a chain
+ * row. Returns null for "from the beginning", which is a legitimate ask.
  *
  * An unreadable value throws a RangeError instead of returning null. It used
  * to return null, and null means "from the beginning", so a value nobody could
  * read silently reported the whole chain in place of the window that was asked
  * for. Throwing reports nothing and says so: the caller learns the value was
  * rejected, not that every session since forever is the answer.
+ *
+ * Strings are held to ISO 8601 before `Date.parse` runs: `Date.parse` alone is
+ * not enough because it guesses at free text ("last 4" as April 2001) instead
+ * of refusing it, and every guess is a window start nobody asked for.
  */
 export function resolveSince(since, entries) {
   if (since === undefined || since === null) return null;
@@ -82,7 +99,17 @@ export function resolveSince(since, entries) {
     return since;
   }
   if (typeof since === 'string') {
-    const parsed = Date.parse(since);
+    const trimmed = since.trim();
+    if (!ISO_SINCE.test(trimmed)) throw new RangeError(cannotReadSince(since));
+    // A structurally valid date can still name a day its month does not have
+    // ("2026-02-31"), which `Date.parse` quietly rolls over to 3 March. Round
+    // the parts through UTC and refuse the rollover in place.
+    const [, year, month, day] = trimmed.match(ISO_SINCE);
+    if (day !== undefined &&
+        new Date(Date.UTC(Number(year), Number(month) - 1, Number(day))).getUTCDate() !== Number(day)) {
+      throw new RangeError(cannotReadSince(since));
+    }
+    const parsed = Date.parse(trimmed);
     if (Number.isNaN(parsed)) throw new RangeError(cannotReadSince(since));
     return parsed;
   }

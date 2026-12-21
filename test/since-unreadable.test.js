@@ -32,7 +32,11 @@ const chain = () => [
 ];
 
 /** Every spelling of "since I cannot read what you gave me". */
-const UNREADABLE = ['4h', 'yesterday', '1766300000000', '', NaN, Infinity, -Infinity, true, [], {}, { seq: '3' }];
+const UNREADABLE = [
+  '4h', 'yesterday', 'last 4', '12', 'item 2026', 'Dec 20 2026', '12/20/2026',
+  '2026-02-31', '2026-02-31 09:00', '2026-13-01', '2026-12-21 09:00 CST',
+  '1766300000000', '', NaN, Infinity, -Infinity, true, [], {}, { seq: '3' }
+];
 
 test('an unreadable since value throws a RangeError instead of reporting the whole chain', () => {
   for (const v of UNREADABLE) {
@@ -67,6 +71,22 @@ test('readable since values are unchanged', () => {
 
   assert.equal(resolveSince(undefined, chain()), null, 'undefined still means "from the beginning"');
   assert.equal(resolveSince(null, chain()), null, 'null still means "from the beginning"');
+});
+
+test('every ISO spelling resolves to the instant Date.parse gives it', () => {
+  const SPELLINGS = [
+    '2026', '2026-12', '2026-12-21', '2024-02-29', '2026-12-21 09:00',
+    '2026-12-21T09:00', '2026-12-21T09:00:00Z', '2026-12-21T09:00:00.000-06:00',
+    '2026-12-21T09:00-0600'
+  ];
+  for (const s of SPELLINGS) {
+    assert.equal(resolveSince(s, chain()), Date.parse(s), `${s} keeps the instant its spelling names`);
+  }
+  assert.equal(
+    resolveSince(' 2026-12-21T09:00:00Z ', chain()),
+    Date.parse('2026-12-21T09:00:00Z'),
+    'surrounding whitespace does not change what the ISO string resolves to'
+  );
 });
 
 test('the refusal message shows the rejected value back', () => {
