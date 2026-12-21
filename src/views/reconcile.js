@@ -218,6 +218,10 @@ export function deviationNote(out) {
   const int = k => (Number.isInteger(out?.[k]) ? out[k] : 0);
   const suffixOnly = int('confirmedBySuffixOnly');
   const ambiguous = int('ambiguousConfirmations');
+  // Confirmations are counted too, or the caveat's empty case fires when
+  // confirmations exist and says nothing was counted — contradicting the
+  // computed figure printed a few lines above, which is limit 39 again.
+  const confirmed = n('confirmed');
 
   const lines = [
     'Receipts carry which tools ran and a digest of their parameters.',
@@ -225,6 +229,9 @@ export function deviationNote(out) {
   ];
 
   const facts = [];
+  if (confirmed > 0) {
+    facts.push(`${confirmed} declared item(s) matched a path a closed session reported touching`);
+  }
   if (noEvidence > 0) {
     facts.push(`${noEvidence} declared item(s) have no matching path in any closed session`);
   }

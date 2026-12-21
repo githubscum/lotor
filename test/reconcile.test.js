@@ -227,4 +227,47 @@ describe('deviationNote: derived, never invented (KNOWN-LIMITS 39)', () => {
     assert.doesNotThrow(() => deviationNote({}));
     assert.doesNotThrow(() => deviationNote(null));
   });
+
+  // The caveat must count confirmations. When every declared item matched a
+  // touched path, `facts` used to come out empty and the note printed
+  // "Nothing was counted" a few lines below the report's "confirmed by a
+  // touched path 3" — the caveat contradicting the computed figure, which is
+  // KNOWN-LIMITS 39's failure shape again.
+  it('counts confirmations as the first fact, and does not then say nothing was counted', () => {
+    const note = deviationNote({
+      confirmed: [1, 2, 3], noEvidence: [], unreconcilable: [], toolsNotDeclared: [], undetermined: [],
+      confirmedBySuffixOnly: 0, ambiguousConfirmations: 0
+    });
+    assert.match(note, /\b3 declared item\(s\) matched a path/);
+    assert.ok(!/Nothing was counted/.test(note));
+  });
+
+  it('still says nothing was counted when confirmations are empty too', () => {
+    const note = deviationNote({
+      confirmed: [], noEvidence: [], unreconcilable: [], toolsNotDeclared: [], undetermined: [],
+      confirmedBySuffixOnly: 0, ambiguousConfirmations: 0
+    });
+    assert.match(note, /Nothing was counted/);
+  });
+
+  it('can report a confirmation and a no-evidence count side by side', () => {
+    const note = deviationNote({
+      confirmed: [1], noEvidence: [1, 2], unreconcilable: [], toolsNotDeclared: [], undetermined: [],
+      confirmedBySuffixOnly: 0, ambiguousConfirmations: 0
+    });
+    assert.match(note, /\b1 declared item\(s\) matched/);
+    assert.match(note, /\b2 declared item\(s\) have no matching path/);
+  });
+
+  it('end to end: a fully confirmed charter never prints the empty-room line', () => {
+    const r = {
+      touchedPaths: new Set(['/repo/a.js']),
+      toolsSeen: new Map([['Edit', 1]]),
+      sessions: new Map([['s1', {}]])
+    };
+    const charter = { items: [{ id: 'i1', action: 'Edit', params: { file_path: '/repo/a.js' } }] };
+    const note = deviationNote(reconcile(charter, r));
+    assert.ok(!/Nothing was counted/.test(note));
+    assert.match(note, /\b1 declared item\(s\) matched/);
+  });
 });
