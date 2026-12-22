@@ -472,7 +472,7 @@ async function checkIntegrity() {
     const r = await fetch('/api/integrity');
     const j = await r.json();
     if (j.ok) {
-      el.innerHTML = '<div class="integ-ok"><span class="d"></span>chain intact &middot; ' + j.receipts + ' receipts &middot; head #' + (j.head ?? '?') + ' &middot; hash-link verified</div>';
+      el.innerHTML = '<div class="integ-ok"><span class="d"></span>' + (j.receipts ? 'hash links intact &middot; ' + j.receipts + ' receipts &middot; head #' + (j.head ?? '?') + ' &middot; signatures not checked here (verify_chain does) &middot; silent on omission' : 'no receipts yet &middot; nothing to check') + '</div>';
     } else {
       el.innerHTML = '<div class="integ-bad"><span class="big">CHAIN INTEGRITY FAILURE</span>' +
         '<span class="sub">The receipt chain is broken' + (j.brokenAtSeq != null ? ' at <span class="seq">seq ' + j.brokenAtSeq + '</span>' : '') +

@@ -157,7 +157,7 @@ function renderIntegrity() {
   const el = document.getElementById('integrity');
   const j = DATA.integrity;
   if (!j) { el.innerHTML = ''; return; }
-  if (j.ok) el.innerHTML = '<div class="integ-ok"><span class="d"></span>chain intact &middot; ' + j.receipts + ' receipts &middot; hash-link verified. if this ever reads BROKEN, stop and trust nothing downstream.</div>';
+  if (j.ok) { const n = +(j.receipts||0); el.innerHTML = '<div class="integ-ok"><span class="d"></span>' + (n ? 'hash links intact &middot; ' + n + ' receipts &middot; signatures not checked here (verify_chain does) &middot; silent on omission' : 'no receipts yet &middot; nothing to check') + ' &middot; if this ever reads BROKEN, stop and trust nothing downstream.</div>'; }
   else { el.innerHTML = '<div class="integ-bad"><span class="big">CHAIN INTEGRITY FAILURE</span><span>The receipt chain is broken' + (j.brokenAtSeq!=null?' at <span class="seq">seq '+j.brokenAtSeq+'</span>':'') + '. The record cannot be trusted. Run verify_chain now.</span></div>'; document.title='(!) BROKEN - Lotor'; }
 }
 
