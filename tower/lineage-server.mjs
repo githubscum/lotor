@@ -175,9 +175,12 @@ function buildControl() {
   if (chainErr) {
     chainStatus = 'unknown';
     chainDetail = chainErr;
+  } else if (entries.length === 0) {
+    chainStatus = 'empty';
+    chainDetail = 'no receipts yet. nothing to check.';
   } else if (links.ok) {
-    chainStatus = 'intact';
-    chainDetail = `${entries.length} receipts, hash-link verified. signed at the time of the act, append-only. detects alteration; silent on omission.`;
+    chainStatus = 'hash links intact';
+    chainDetail = `${entries.length} receipts, hash links intact. stored hashes not recomputed and signatures not checked here (verify_chain does both). silent on omission.`;
   } else {
     chainStatus = 'broken';
     chainDetail = `BROKEN at seq ${links.brokenAtSeq}. the record cannot be trusted. run verify_chain now.`;
